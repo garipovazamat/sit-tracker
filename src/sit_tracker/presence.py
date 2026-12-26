@@ -6,6 +6,12 @@ from enum import StrEnum
 
 from sit_tracker.settings import Settings
 
+_INPUT_TOLERANCE_S = 1
+"""Насколько момент ввода должен быть позже известного, чтобы считаться новым вводом.
+
+Момент ввода вычисляется как now - idle, а часы и время без ввода читаются не одновременно,
+поэтому без ввода он дрожит между опросами на миллисекунды.
+"""
 _SLEEP_GAP_S = 60
 """Разрыв между опросами, после которого считается, что компьютер спал."""
 _WINDOW_CHECK_S = 20
@@ -178,8 +184,8 @@ class PresenceTracker:
         return now - self.state_since
 
     def _take_input(self, moment: float, now: float) -> list[Transition]:
-        """Учитывает ввод в момент moment, если он новее уже известного."""
-        if moment <= self._last_input:
+        """Учитывает ввод в момент moment, если он заметно новее уже известного."""
+        if moment <= self._last_input + _INPUT_TOLERANCE_S:
             return []
         self._last_input = moment
         if self.state is State.SITTING:
