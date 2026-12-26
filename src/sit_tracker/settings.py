@@ -64,7 +64,7 @@ def load(path: Path) -> Settings:
     Нечитаемый файл сохраняется рядом с суффиксом «.bak», и возвращаются настройки по умолчанию.
     """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return Settings()
     except ValueError as error:  # сюда входят и ошибки JSON, и ошибки UTF-8
