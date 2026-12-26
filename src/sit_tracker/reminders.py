@@ -33,8 +33,9 @@ class ReminderPolicy:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._given = 0
-        self._last: float | None = None
-        """Секунды сидения при последнем предупреждении или откладывании."""
+        """Сколько предупреждений выдано за период сидения."""
+        self._repeat_from: float | None = None
+        """Секунды сидения при последнем предупреждении или откладывании; None — их не было."""
 
     def due(self, sat: float) -> Level | None:
         """Уровень предупреждения, если при sat секундах сидения оно наступило, иначе None.
@@ -44,12 +45,12 @@ class ReminderPolicy:
         if sat < self._next_at():
             return None
         self._given += 1
-        self._last = sat
+        self._repeat_from = sat
         return self._level()
 
     def snooze(self, sat: float) -> None:
         """Откладывает следующее предупреждение на repeat_min от sat."""
-        self._last = sat
+        self._repeat_from = sat
 
     def update(self, settings: Settings, sat: float) -> None:
         """Применяет новые настройки, когда человек сидит sat секунд.
@@ -63,12 +64,12 @@ class ReminderPolicy:
     def reset(self) -> None:
         """Начинает расписание заново для нового периода сидения."""
         self._given = 0
-        self._last = None
+        self._repeat_from = None
 
     def _next_at(self) -> float:
-        if self._last is None:
+        if self._repeat_from is None:
             return self._settings.limit_min * 60
-        return self._last + self._settings.repeat_min * 60
+        return self._repeat_from + self._settings.repeat_min * 60
 
     def _level(self) -> Level:
         match self._settings.mode:

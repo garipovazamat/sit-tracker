@@ -98,21 +98,19 @@ def _checked(name: str, value: object) -> object:
 
     Если значение не подходит полю, ValueError.
     """
-    if name in RANGES:
-        low, high = RANGES[name]
-        if isinstance(value, int | float) and low <= value <= high:
-            return float(value)
-    elif name == "mode":
-        if isinstance(value, str):
+    match name:
+        case _ if name in RANGES:
+            low, high = RANGES[name]
+            if isinstance(value, int | float) and low <= value <= high:
+                return float(value)
+        case "mode" if isinstance(value, str):
             return Mode(value)
-    elif name == "camera":
-        if value is None or isinstance(value, str):
+        case "camera" if value is None or isinstance(value, str):
             return value
-    elif name == "evening_enabled":
-        if isinstance(value, bool):
+        case "evening_enabled" if isinstance(value, bool):
             return value
-    elif name == "evening_time" and isinstance(value, str) and _HH_MM.fullmatch(value):
-        return value
+        case "evening_time" if isinstance(value, str) and _HH_MM.fullmatch(value):
+            return value
     raise ValueError(name)
 
 

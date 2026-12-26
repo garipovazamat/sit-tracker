@@ -111,8 +111,8 @@ class PresenceTracker:
         self._last_tick = now
         if idle is not None:
             transitions += self._take_input(now - idle, now)
-        if self.state is State.PAUSED and self.paused_until is not None:
-            transitions += self._end_pause_in_time(now)
+        if self.paused_until is not None and now >= self.paused_until:
+            transitions.append(self._end_expired_pause(now))
         if self.state is State.SITTING:
             transitions += self._apply_limits(now)
         return transitions
@@ -149,7 +149,7 @@ class PresenceTracker:
         self.fault = check is Check.UNAVAILABLE
         self._last_check = now
         if self.state is State.SITTING:
-            return self._judge_sitting(check, now)
+            return self._take_sitting_check(check, now)
         if self.state is State.AWAY and check is Check.PERSON:
             return [self._change(now, "returned_camera", State.SITTING, now)]
         return []
@@ -193,12 +193,10 @@ class PresenceTracker:
             return [self._change(moment, "returned", State.SITTING, now)]
         return []
 
-    def _end_pause_in_time(self, now: float) -> list[Transition]:
-        """Заканчивает паузу, срок которой вышел: сидит, если ввод был недавно."""
-        if self.paused_until is None or now < self.paused_until:
-            return []
+    def _end_expired_pause(self, now: float) -> Transition:
+        """Заканчивает паузу, срок которой вышел: человек сидит, если ввод был недавно."""
         recent = now - self._last_input < self.settings.camera_after_min * 60
-        return [self._change(now, "resume", State.SITTING if recent else State.AWAY, now)]
+        return self._change(now, "resume", State.SITTING if recent else State.AWAY, now)
 
     def _apply_limits(self, now: float) -> list[Transition]:
         """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""
@@ -206,15 +204,16 @@ class PresenceTracker:
             return [self._change(self.last_confirmed, "camera_fault", State.AWAY, now)]
         quiet_since = max(self._last_input, self.state_since)
         if now - quiet_since >= self.settings.no_input_limit_min * 60:
-            # Сидение засчитано, только пока человека видела камера: занятая камера
-            # могла быть забытой вкладкой.
+            # Сидение засчитано, только пока человека видела камера: занятой камерой
+            # могла быть забытая вкладка.
             transition = self._change(self._last_seen, "no_input", State.AWAY, now)
-            # Два часа без касания: камере, видевшей человека, больше не верим до ввода.
+            # Так долго без касания камера могла принимать за человека куртку на кресле:
+            # вернувшегося после этого определяет только ввод.
             self._search_until = -math.inf
             return [transition]
         return []
 
-    def _judge_sitting(self, check: Check, now: float) -> list[Transition]:
+    def _take_sitting_check(self, check: Check, now: float) -> list[Transition]:
         """Учитывает ответ камеры, пока человек сидит."""
         match check:
             case Check.PERSON:
@@ -232,11 +231,12 @@ class PresenceTracker:
         return []
 
     def _change(self, at: float, reason: str, to: State, now: float) -> Transition:
-        """Начинает период состояния to с момента at по решению, принятому в now."""
+        """Входит в состояние to и возвращает смену с причиной reason."""
         self._enter(to, at=at, now=now)
         return Transition(at, reason, to)
 
     def _enter(self, state: State, at: float, now: float) -> None:
+        """Начинает период состояния state с момента at по решению, принятому в now."""
         self.state = state
         self.state_since = at
         self.paused_until = None
