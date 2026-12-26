@@ -1,4 +1,4 @@
-"""Предупреждения при опросе каждые 5 секунд сидения и вечерний вопрос."""
+"""Предупреждения о долгом сидении и вечерний вопрос; правила опрашиваются каждые 5 с сидения."""
 
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
@@ -66,8 +66,8 @@ def test_snooze_counts_repeat_from_click() -> None:
     assert answers == [None, FULLSCREEN]
 
 
-def test_mode_change_applies_to_next_reminder() -> None:
-    # arrange
+def test_mode_change_applies_at_once_and_keeps_reminder_number() -> None:
+    # arrange: два уведомления в «Мягко»; третье по нарастающей — окно
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
     policy.due(1800)
     policy.due(2100)

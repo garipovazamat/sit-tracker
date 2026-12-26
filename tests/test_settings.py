@@ -77,20 +77,23 @@ def test_file_saved_with_byte_order_mark_is_read(tmp_path: Path) -> None:
     assert settings == Settings(repeat_min=7)
 
 
-def test_invalid_values_fall_back_to_defaults_field_by_field(tmp_path: Path) -> None:
-    # arrange
+def test_invalid_and_unknown_fields_fall_back_to_defaults_and_file_stays_in_place(
+    tmp_path: Path,
+) -> None:
+    # arrange: верно только no_input_limit_min, ключ «лишнее» настройкам неизвестен
     path = tmp_path / "settings.json"
     text = (
-        '{"limit_min": -5, "repeat_min": 7, "camera_after_min": "3", "mode": "xxx",'
-        ' "camera": 5, "evening_enabled": "yes", "evening_time": "25:99", "лишнее": 1}'
+        '{"limit_min": -5, "repeat_min": true, "camera_after_min": "3", "no_input_limit_min": 90,'
+        ' "mode": "xxx", "camera": 5, "evening_enabled": "yes", "evening_time": "25:99",'
+        ' "лишнее": 1}'
     )
     path.write_text(text, encoding="utf-8")
 
     # act
     settings = load(path)
 
-    # assert
-    assert settings == Settings(repeat_min=7)
+    # assert: всё, кроме no_input_limit_min, — значения по умолчанию
+    assert settings == Settings(no_input_limit_min=90)
     assert path.read_text(encoding="utf-8") == text
 
 

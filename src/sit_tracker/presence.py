@@ -45,15 +45,37 @@ class Check(StrEnum):
     """Камеры нет, она не отвечает или кадр слишком тёмный."""
 
 
+class Reason(StrEnum):
+    """Чем кончился период."""
+
+    LEFT = "left"
+    """Камера подтвердила уход."""
+    RETURNED = "returned"
+    """Человек вернулся: появился ввод."""
+    RETURNED_CAMERA = "returned_camera"
+    """Человек вернулся: его увидела камера."""
+    SLEEP = "sleep"
+    """Компьютер спал."""
+    NO_INPUT = "no_input"
+    """Ввода не было дольше предела."""
+    CAMERA_FAULT = "camera_fault"
+    """Камера неисправна, а присутствие долго ничем не подтверждалось."""
+    PAUSE = "pause"
+    """Началась пауза."""
+    RESUME = "resume"
+    """Пауза кончилась."""
+    QUIT = "quit"
+    """Программа закрыта."""
+
+
 @dataclass(frozen=True)
 class Transition:
     """Смена состояния: конец прежнего периода и начало нового."""
 
     at: float
     """Секунды Unix, когда прежний период кончился и начался новый."""
-    reason: str
-    """Чем кончился прежний период: left, returned, returned_camera, sleep, no_input,
-    camera_fault, pause, resume, quit."""
+    reason: Reason
+    """Чем кончился прежний период."""
     to: State | None
     """Новое состояние; None — программа закрывается."""
 
@@ -113,7 +135,7 @@ class PresenceTracker:
         """
         transitions: list[Transition] = []
         if self.state is State.SITTING and now - self._last_tick > _SLEEP_GAP_S:
-            transitions.append(self._change(self.last_confirmed, "sleep", State.AWAY, now))
+            transitions.append(self._change(self.last_confirmed, Reason.SLEEP, State.AWAY, now))
         self._last_tick = now
         if idle is not None:
             transitions += self._take_input(now - idle, now)
@@ -157,12 +179,12 @@ class PresenceTracker:
         if self.state is State.SITTING:
             return self._take_sitting_check(check, now)
         if self.state is State.AWAY and check is Check.PERSON:
-            return [self._change(now, "returned_camera", State.SITTING, now)]
+            return [self._change(now, Reason.RETURNED_CAMERA, State.SITTING, now)]
         return []
 
     def pause(self, now: float, until: float | None) -> list[Transition]:
         """Начинает паузу до until; None — до ручного продолжения."""
-        transition = self._change(now, "pause", State.PAUSED, now)
+        transition = self._change(now, Reason.PAUSE, State.PAUSED, now)
         self.paused_until = until
         return [transition]
 
@@ -171,11 +193,11 @@ class PresenceTracker:
         if self.state is not State.PAUSED:
             return []
         # Команду дал человек за компьютером, даже если опрос ещё не увидел его ввод.
-        return [self._change(now, "resume", State.SITTING, now)]
+        return [self._change(now, Reason.RESUME, State.SITTING, now)]
 
     def stop(self, now: float) -> list[Transition]:
         """Закрывает текущий период при выходе из программы."""
-        return [Transition(now, "quit", None)]
+        return [Transition(now, Reason.QUIT, None)]
 
     def sitting_seconds(self, now: float) -> float:
         """Сколько секунд длится текущее сидение; 0, если человек не сидит."""
@@ -196,23 +218,23 @@ class PresenceTracker:
             return []
         # Ввод до решения об уходе — устаревшее время без ввода, например сразу после сна.
         if self.state is State.AWAY and moment > self._changed_at:
-            return [self._change(moment, "returned", State.SITTING, now)]
+            return [self._change(moment, Reason.RETURNED, State.SITTING, now)]
         return []
 
     def _end_expired_pause(self, now: float) -> Transition:
         """Заканчивает паузу, срок которой вышел: человек сидит, если ввод был недавно."""
         recent = now - self._last_input < self.settings.camera_after_min * 60
-        return self._change(now, "resume", State.SITTING if recent else State.AWAY, now)
+        return self._change(now, Reason.RESUME, State.SITTING if recent else State.AWAY, now)
 
     def _apply_limits(self, now: float) -> list[Transition]:
         """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""
         if self.fault and now - self.last_confirmed >= _FAULT_GRACE_S:
-            return [self._change(self.last_confirmed, "camera_fault", State.AWAY, now)]
+            return [self._change(self.last_confirmed, Reason.CAMERA_FAULT, State.AWAY, now)]
         quiet_since = max(self._last_input, self.state_since)
         if now - quiet_since >= self.settings.no_input_limit_min * 60:
             # Сидение засчитано, только пока человека видела камера: занятой камерой
             # могла быть забытая вкладка.
-            transition = self._change(self._last_seen, "no_input", State.AWAY, now)
+            transition = self._change(self._last_seen, Reason.NO_INPUT, State.AWAY, now)
             # Так долго без касания камера могла принимать за человека куртку на кресле:
             # вернувшегося после этого определяет только ввод.
             self._search_until = -math.inf
@@ -231,12 +253,12 @@ class PresenceTracker:
             case Check.EMPTY:
                 self._empties += 1
                 if self._empties > _CONFIRM_REPEATS:
-                    return [self._change(self.last_confirmed, "left", State.AWAY, now)]
+                    return [self._change(self.last_confirmed, Reason.LEFT, State.AWAY, now)]
             case Check.UNAVAILABLE:
                 self._empties = 0
         return []
 
-    def _change(self, at: float, reason: str, to: State, now: float) -> Transition:
+    def _change(self, at: float, reason: Reason, to: State, now: float) -> Transition:
         """Входит в состояние to и возвращает смену с причиной reason."""
         self._enter(to, at=at, now=now)
         return Transition(at, reason, to)

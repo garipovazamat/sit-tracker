@@ -101,7 +101,12 @@ def _checked(name: str, value: object) -> object:
     match name:
         case _ if name in RANGES:
             low, high = RANGES[name]
-            if isinstance(value, int | float) and low <= value <= high:
+            # bool в Python — тоже int, но true вместо числа — ошибка в файле.
+            if (
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and low <= value <= high
+            ):
                 return float(value)
         case "mode" if isinstance(value, str):
             return Mode(value)
