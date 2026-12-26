@@ -6,6 +6,7 @@
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import pytest
 
@@ -14,6 +15,7 @@ from sit_tracker.settings import Settings
 
 PERSON, EMPTY, BUSY, UNAVAILABLE = Check.PERSON, Check.EMPTY, Check.BUSY, Check.UNAVAILABLE
 SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
+EXACT_IDLE: Mapping[int, float] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -26,12 +28,16 @@ class Run:
 
 
 def simulate(
-    tracker: PresenceTracker, until: int, inputs: Iterable[int], checks: Mapping[int, Check]
+    tracker: PresenceTracker,
+    until: int,
+    inputs: Iterable[int],
+    checks: Mapping[int, Check],
+    idle_errors: Mapping[int, float] = EXACT_IDLE,
 ) -> Run:
     """Опрашивает трекер каждые 5 с, начиная с 5 и до until включительно.
 
     inputs — моменты ввода, начиная с 0; checks — ответы камеры по моментам опросов:
-    ответ приходит сразу после опроса.
+    ответ приходит сразу после опроса; idle_errors — ошибка времени без ввода по моментам опросов.
     """
     moments = sorted(inputs)
     transitions: list[Transition] = []
@@ -40,7 +46,7 @@ def simulate(
     def poll(after: int, through: int) -> None:
         for now in range(after + 5, through + 1, 5):
             last_input = moments[bisect_right(moments, now) - 1]
-            transitions.extend(tracker.tick(now, now - last_input))
+            transitions.extend(tracker.tick(now, now - last_input + idle_errors.get(now, 0.0)))
             camera_wanted[now] = tracker.wants_camera(now)
 
     polled = 0
@@ -69,6 +75,20 @@ def test_leaving_is_backdated_to_last_input() -> None:
     assert run.transitions == [Transition(600, "left", AWAY)]
     assert run.camera_wanted == wanted_only_at(checks, until=780)
     assert tracker.sitting_seconds(780) == 0
+
+
+def test_idle_time_jitter_is_not_input() -> None:
+    # arrange: время без ввода на опросах расходится с точным на десятки миллисекунд
+    tracker = PresenceTracker(Settings(camera_after_min=2, confirm_min=1), now=0)
+    checks = {120: EMPTY, 140: EMPTY, 160: EMPTY, 180: EMPTY}
+    idle_errors = {125: -0.02, 130: 0.03, 135: -0.04, 150: -0.05, 155: 0.04, 165: -0.06}
+
+    # act
+    run = simulate(tracker, until=180, inputs=[0], checks=checks, idle_errors=idle_errors)
+
+    # assert
+    assert run.transitions == [Transition(0, "left", AWAY)]
+    assert run.camera_wanted == wanted_only_at(checks, until=180)
 
 
 def test_leaving_is_backdated_to_last_sighting() -> None:
