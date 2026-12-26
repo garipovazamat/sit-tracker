@@ -1,0 +1,142 @@
+"""Настройки: чтение, запись, испорченный файл, текст изменений и папки программы."""
+
+from pathlib import Path
+
+import pytest
+
+from sit_tracker.settings import Mode, Settings, changed, config_dir, data_dir, load, save
+
+
+def test_missing_file_gives_defaults(tmp_path: Path) -> None:
+    # arrange
+    path = tmp_path / "settings.json"
+
+    # act
+    settings = load(path)
+
+    # assert
+    assert settings == Settings()
+
+
+def test_saved_settings_load_back_unchanged(tmp_path: Path) -> None:
+    # arrange
+    path = tmp_path / "settings.json"
+    saved = Settings(
+        limit_min=45,
+        repeat_min=7,
+        camera_after_min=3.5,
+        camera_every_min=0.5,
+        confirm_min=2,
+        no_input_limit_min=90,
+        mode=Mode.HARD,
+        camera="Trust Webcam",
+        evening_enabled=False,
+        evening_time="21:15",
+    )
+
+    # act
+    save(path, saved)
+    loaded = load(path)
+
+    # assert
+    assert loaded == saved
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("{битый".encode(), id="not_json"),
+        pytest.param(b"[]", id="not_an_object"),
+        pytest.param('{"camera": "Камера"}'.encode("cp1251"), id="not_utf8"),
+    ],
+)
+def test_unreadable_file_is_kept_as_backup_and_defaults_used(
+    tmp_path: Path, content: bytes
+) -> None:
+    # arrange
+    path = tmp_path / "settings.json"
+    path.write_bytes(content)
+
+    # act
+    settings = load(path)
+
+    # assert
+    assert settings == Settings()
+    assert (tmp_path / "settings.json.bak").read_bytes() == content
+
+
+def test_invalid_values_fall_back_to_defaults_field_by_field(tmp_path: Path) -> None:
+    # arrange
+    path = tmp_path / "settings.json"
+    text = (
+        '{"limit_min": -5, "repeat_min": 7, "camera_after_min": "3", "mode": "xxx",'
+        ' "camera": 5, "evening_enabled": "yes", "evening_time": "25:99", "лишнее": 1}'
+    )
+    path.write_text(text, encoding="utf-8")
+
+    # act
+    settings = load(path)
+
+    # assert
+    assert settings == Settings(repeat_min=7)
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_changed_lists_only_differing_fields() -> None:
+    # arrange
+    old = Settings(limit_min=30, repeat_min=5)
+    new = Settings(limit_min=45, repeat_min=5)
+
+    # act
+    difference = changed(old, new)
+
+    # assert
+    assert difference == {"limit_min": "45"}
+
+
+def test_changed_without_old_settings_lists_every_field_as_text() -> None:
+    # arrange
+    new = Settings(
+        limit_min=45,
+        repeat_min=7,
+        camera_after_min=3.5,
+        camera_every_min=0.5,
+        confirm_min=2,
+        no_input_limit_min=90,
+        mode=Mode.HARD,
+        camera=None,
+        evening_enabled=False,
+        evening_time="21:15",
+    )
+
+    # act
+    difference = changed(None, new)
+
+    # assert
+    assert difference == {
+        "limit_min": "45",
+        "repeat_min": "7",
+        "camera_after_min": "3.5",
+        "camera_every_min": "0.5",
+        "confirm_min": "2",
+        "no_input_limit_min": "90",
+        "mode": "hard",
+        "camera": "",
+        "evening_enabled": "false",
+        "evening_time": "21:15",
+    }
+
+
+def test_program_dirs_follow_xdg_variables_and_are_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    # act
+    dirs = [data_dir(), config_dir()]
+
+    # assert
+    assert dirs == [tmp_path / "data" / "sit-tracker", tmp_path / "config" / "sit-tracker"]
+    assert [dirs[0].is_dir(), dirs[1].is_dir()] == [True, True]
