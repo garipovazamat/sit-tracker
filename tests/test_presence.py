@@ -393,6 +393,33 @@ def test_answer_to_check_started_before_pause_is_dropped(check: Check) -> None:
     assert (tracker.state, tracker.confirming) == (PAUSED, False)
 
 
+def test_person_answer_to_check_started_before_sleep_is_dropped() -> None:
+    # arrange: проверка, начатая в 120, ещё идёт, когда компьютер засыпает на час
+    tracker = PresenceTracker(Settings(camera_after_min=2), now=0)
+    simulate(tracker, until=120, inputs=[0], checks={})
+    tracker.tick(3720, 3720)
+
+    # act
+    transitions = tracker.camera_result(3721, PERSON, requested_at=120)
+
+    # assert
+    assert (transitions, tracker.state) == ([], AWAY)
+
+
+def test_person_answer_to_check_started_before_no_input_limit_is_dropped() -> None:
+    # arrange: проверка, начатая в 540, ещё идёт, когда в 600 срабатывает предел без ввода
+    tracker = PresenceTracker(
+        Settings(camera_after_min=2, camera_every_min=1, no_input_limit_min=10), now=0
+    )
+    simulate(tracker, until=600, inputs=[0], checks=dict.fromkeys(range(120, 481, 60), BUSY))
+
+    # act
+    transitions = tracker.camera_result(601, PERSON, requested_at=540)
+
+    # assert
+    assert (transitions, tracker.state) == ([], AWAY)
+
+
 @pytest.mark.parametrize(
     ("camera_after_min", "idle", "state"),
     [
