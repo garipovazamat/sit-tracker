@@ -65,6 +65,18 @@ def test_unreadable_file_is_kept_as_backup_and_defaults_used(
     assert (tmp_path / "settings.json.bak").read_bytes() == content
 
 
+def test_file_saved_with_byte_order_mark_is_read(tmp_path: Path) -> None:
+    # arrange: некоторые редакторы начинают файл в UTF-8 с метки порядка байтов
+    path = tmp_path / "settings.json"
+    path.write_text('\ufeff{"repeat_min": 7}', encoding="utf-8")
+
+    # act
+    settings = load(path)
+
+    # assert
+    assert settings == Settings(repeat_min=7)
+
+
 def test_invalid_values_fall_back_to_defaults_field_by_field(tmp_path: Path) -> None:
     # arrange
     path = tmp_path / "settings.json"
