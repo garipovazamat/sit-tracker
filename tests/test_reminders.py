@@ -1,4 +1,4 @@
-"""Предупреждения о долгом сидении и вечерний вопрос; правила опрашиваются каждые 5 с сидения."""
+"""Предупреждения о долгом сидении и вечерний вопрос."""
 
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
@@ -53,8 +53,8 @@ def test_reminders_at_limit_then_every_repeat_by_mode(mode: Mode, levels: dict[i
     assert answers == reminders_only_at(levels, until=45 * 60)
 
 
-def test_snooze_counts_repeat_from_click() -> None:
-    # arrange
+def test_snoozed_reminder_repeats_interval_after_snooze_moment() -> None:
+    # arrange: due засчитывает наступившее предупреждение выданным
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.HARD))
     policy.due(1800)
 
@@ -73,7 +73,7 @@ def test_mode_change_applies_at_once_and_keeps_reminder_number() -> None:
     policy.due(2100)
 
     # act
-    policy.update(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING), 2150)
+    policy.update(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING), sat=2150)
     answer = policy.due(2400)
 
     # assert
@@ -81,12 +81,12 @@ def test_mode_change_applies_at_once_and_keeps_reminder_number() -> None:
 
 
 def test_raising_limit_above_sitting_time_starts_reminders_over() -> None:
-    # arrange
+    # arrange: due засчитывает наступившее предупреждение выданным
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
     policy.due(1800)
 
     # act
-    policy.update(Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING), 2000)
+    policy.update(Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING), sat=2000)
     answers = [policy.due(2100), policy.due(3600)]
 
     # assert
@@ -98,7 +98,7 @@ def test_lowering_limit_below_sitting_time_reminds_now() -> None:
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
 
     # act
-    policy.update(Settings(limit_min=10, repeat_min=5, mode=Mode.SOFT), 900)
+    policy.update(Settings(limit_min=10, repeat_min=5, mode=Mode.SOFT), sat=900)
     answer = policy.due(900)
 
     # assert
@@ -106,12 +106,12 @@ def test_lowering_limit_below_sitting_time_reminds_now() -> None:
 
 
 def test_new_repeat_interval_applies_to_pending_reminder() -> None:
-    # arrange
+    # arrange: due засчитывает наступившее предупреждение выданным
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
     policy.due(1800)
 
     # act
-    policy.update(Settings(limit_min=30, repeat_min=10, mode=Mode.SOFT), 1900)
+    policy.update(Settings(limit_min=30, repeat_min=10, mode=Mode.SOFT), sat=1900)
     answers = [policy.due(2100), policy.due(2400)]
 
     # assert
@@ -119,12 +119,12 @@ def test_new_repeat_interval_applies_to_pending_reminder() -> None:
 
 
 def test_reset_starts_reminders_over() -> None:
-    # arrange
+    # arrange: due засчитывает наступившие уведомление и уведомление со звуком выданными
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
     policy.due(1800)
     policy.due(2100)
 
-    # act
+    # act: после сброса первое предупреждение снова ровно на пороге, не раньше
     policy.reset()
     answers = [policy.due(1795), policy.due(1800)]
 

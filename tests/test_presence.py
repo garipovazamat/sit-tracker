@@ -1,6 +1,6 @@
 """Присутствие: смены состояния и их время при опросе каждые 5 секунд.
 
-Трекер создаётся в момент 0, и это считается вводом; время — в секундах от этого момента.
+Трекер создаётся в момент 0; время — в секундах от этого момента.
 """
 
 from bisect import bisect_right
@@ -15,7 +15,6 @@ from sit_tracker.settings import Settings
 
 PERSON, EMPTY, BUSY, UNAVAILABLE = Check.PERSON, Check.EMPTY, Check.BUSY, Check.UNAVAILABLE
 SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
-EXACT_IDLE: Mapping[int, float] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -33,12 +32,13 @@ def simulate(
     inputs: Iterable[int],
     checks: Mapping[int, Check],
     start: int = 0,
-    idle_errors: Mapping[int, float] = EXACT_IDLE,
+    idle_errors: Mapping[int, float] = MappingProxyType({}),
 ) -> Run:
     """Опрашивает трекер каждые 5 с после start и до until включительно.
 
-    inputs — моменты ввода после создания трекера; checks — ответы камеры по моментам опросов,
-    ответ приходит сразу после опроса; idle_errors — ошибка времени без ввода по моментам опросов.
+    inputs — моменты ввода после 0: до первого из них время без ввода считается от 0;
+    checks — ответы камеры по моментам опросов, ответ приходит сразу после опроса;
+    idle_errors — ошибка времени без ввода по моментам опросов.
     """
     moments = [0, *sorted(inputs)]
     transitions: list[Transition] = []
@@ -47,7 +47,8 @@ def simulate(
     def poll(after: int, through: int) -> None:
         for now in range(after + 5, through + 1, 5):
             last_input = moments[bisect_right(moments, now) - 1]
-            transitions.extend(tracker.tick(now, now - last_input + idle_errors.get(now, 0.0)))
+            idle = now - last_input + idle_errors.get(now, 0.0)
+            transitions.extend(tracker.tick(now, idle=idle))
             camera_wanted[now] = tracker.wants_camera(now)
 
     polled = start
@@ -269,7 +270,7 @@ def test_no_input_limit_with_person_on_camera_backdates_to_last_sighting() -> No
     assert run.camera_wanted == wanted_only_at(checks, until=7200)
 
 
-def test_ten_minute_no_input_limit_ends_sitting_before_first_camera_check() -> None:
+def test_no_input_limit_shorter_than_first_check_delay_ends_sitting_without_camera() -> None:
     # arrange
     tracker = PresenceTracker(Settings(camera_after_min=30, no_input_limit_min=10), now=0)
 
@@ -282,13 +283,16 @@ def test_ten_minute_no_input_limit_ends_sitting_before_first_camera_check() -> N
 
 
 def test_unavailable_camera_keeps_sitting_15_minutes_after_last_input() -> None:
-    # arrange
-    tracker = PresenceTracker(Settings(camera_after_min=2, camera_every_min=1), now=0)
+    # arrange: 15 минут — правило трекера для неисправной камеры, не настройка;
+    # предел без ввода задан длиннее, чтобы не сработать раньше
+    tracker = PresenceTracker(
+        Settings(camera_after_min=2, camera_every_min=1, no_input_limit_min=120), now=0
+    )
     checks = dict.fromkeys(range(120, 841, 60), UNAVAILABLE)
 
     # act
     run = simulate(tracker, until=895, inputs=[], checks=checks)
-    at_15_minutes = tracker.tick(900, 900)
+    at_15_minutes = tracker.tick(900, idle=900)
 
     # assert
     assert run.transitions == []
@@ -333,7 +337,7 @@ def test_camera_answer_after_failure_clears_fault(check: Check) -> None:
     assert (fault_after_failure, tracker.fault) == (True, False)
 
 
-def test_custom_check_delay_interval_and_confirmation_time_set_camera_schedule() -> None:
+def test_camera_schedule_follows_check_delay_interval_and_confirmation_settings() -> None:
     # arrange: первая проверка через 3 мин, следующая через 2 мин, уход подтверждается
     # за 0.5 мин, то есть ещё тремя проверками с шагом 10 с
     tracker = PresenceTracker(
@@ -349,7 +353,8 @@ def test_custom_check_delay_interval_and_confirmation_time_set_camera_schedule()
 
 
 def test_open_reminder_window_brings_first_check_to_20_seconds_after_last_input() -> None:
-    # arrange: ввод в 50, окно предупреждения открылось в 60
+    # arrange: ввод в 50, окно предупреждения открылось в 60; при открытом окне первая
+    # проверка — через 20 с без ввода вместо camera_after_min: это правило трекера, не настройка
     tracker = PresenceTracker(Settings(camera_after_min=2, camera_every_min=1), now=0)
     simulate(tracker, until=60, inputs=[50], checks={})
     tracker.window_open = True
@@ -368,7 +373,7 @@ def test_unknown_idle_time_falls_back_to_camera() -> None:
 
     # act
     for now in range(5, 121, 5):
-        tracker.tick(now, None)
+        tracker.tick(now, idle=None)
     wanted = tracker.wants_camera(120)
 
     # assert
@@ -383,7 +388,11 @@ def test_computer_sleep_is_absence_and_return_needs_input_after_wake() -> None:
     # act: следующий опрос только через час: разрыв между опросами больше минуты — сон
     # компьютера. Опрос в 3900 сообщает о вводе в 3895, ещё до решения об уходе, — это не
     # возвращение; ввод в 3909 уже после решения.
-    after_wake = [tracker.tick(3900, 5), tracker.tick(3905, 10), tracker.tick(3910, 1)]
+    after_wake = [
+        tracker.tick(3900, idle=5),
+        tracker.tick(3905, idle=10),
+        tracker.tick(3910, idle=1),
+    ]
 
     # assert
     assert after_wake == [
@@ -404,7 +413,7 @@ def test_computer_sleep_while_away_changes_nothing() -> None:
     )
 
     # act
-    transitions = tracker.tick(3780, 3780)
+    transitions = tracker.tick(3780, idle=3780)
 
     # assert
     assert transitions == []
@@ -444,7 +453,7 @@ def test_person_answer_to_check_started_before_sleep_is_dropped() -> None:
     # arrange: проверка, начатая в 120, ещё идёт, когда компьютер засыпает на час
     tracker = PresenceTracker(Settings(camera_after_min=2), now=0)
     simulate(tracker, until=120, inputs=[], checks={})
-    tracker.tick(3720, 3720)
+    tracker.tick(3720, idle=3720)
 
     # act
     transitions = tracker.camera_result(3721, PERSON, requested_at=120)
@@ -482,7 +491,7 @@ def test_state_after_scheduled_pause_end_depends_on_recent_input(
     tracker = PresenceTracker(Settings(camera_after_min=camera_after_min), now=0)
 
     # act
-    transitions = [tracker.pause(100, until=1900), tracker.tick(1900, idle)]
+    transitions = [tracker.pause(100, until=1900), tracker.tick(1900, idle=idle)]
 
     # assert
     assert transitions == [
@@ -495,7 +504,7 @@ def test_manual_resume_starts_sitting_from_zero() -> None:
     # arrange
     tracker = PresenceTracker(Settings(camera_after_min=2), now=0)
     tracker.pause(100, until=None)
-    tracker.tick(1000, 1000)
+    tracker.tick(1000, idle=1000)
 
     # act
     transitions = tracker.resume(1002)
@@ -509,7 +518,7 @@ def test_resume_after_pause_already_ended_changes_nothing() -> None:
     # arrange
     tracker = PresenceTracker(Settings(camera_after_min=2), now=0)
     tracker.pause(100, until=1900)
-    tracker.tick(1900, 1)
+    tracker.tick(1900, idle=1)
 
     # act
     transitions = tracker.resume(1901)
@@ -518,7 +527,7 @@ def test_resume_after_pause_already_ended_changes_nothing() -> None:
     assert transitions == []
 
 
-def test_stop_closes_current_period_at_stop_time() -> None:
+def test_stop_records_quit_at_stop_time() -> None:
     # arrange
     tracker = PresenceTracker(Settings(), now=0)
 
