@@ -1,9 +1,21 @@
 """Присутствие человека за компьютером: состояния и границы периодов."""
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 
 from sit_tracker.settings import Settings
+
+_SLEEP_GAP_S = 60
+"""Разрыв между опросами, после которого считается, что компьютер спал."""
+_WINDOW_CHECK_S = 20
+"""Через сколько секунд без ввода проверять камерой при открытом окне предупреждения."""
+_CONFIRM_REPEATS = 3
+"""Сколько ещё проверок после первого ответа «никого» подтверждают уход."""
+_FAULT_GRACE_S = 15 * 60
+"""Сколько неисправная камера считает человека сидящим после последнего подтверждения."""
+_AWAY_CHECKS_S = 10 * 60
+"""Сколько после решения об уходе камера ищет вернувшегося человека."""
 
 
 class State(StrEnum):
@@ -60,39 +72,177 @@ class PresenceTracker:
     paused_until: float | None
     """Конец паузы; None — до ручного продолжения."""
 
+    _last_seen: float
+    """Последний ввод или человек на кадре: занятая камера сюда не входит."""
+    _last_input: float
+    _last_tick: float
+    _last_check: float | None
+    """Ответ камеры после последнего ввода и последней смены состояния; None — его не было."""
+    _empties: int
+    """Сколько ответов «никого» подряд получено, пока человек сидит."""
+    _changed_at: float
+    """Когда принято решение о последней смене состояния."""
+    _search_until: float
+    """До какого момента камера ищет вернувшегося человека, пока он отсутствует."""
+
     def __init__(self, settings: Settings, now: float) -> None:
         """Начинает с периода сидения в момент now."""
-        raise NotImplementedError
+        self.settings = settings
+        self.window_open = False
+        self.fault = False
+        self._last_input = now
+        self._last_tick = now
+        self._enter(State.SITTING, at=now, now=now)
 
     @property
     def confirming(self) -> bool:
         """Идёт ли подтверждение ухода."""
-        raise NotImplementedError
+        return self._empties > 0
 
     def tick(self, now: float, idle: float | None) -> list[Transition]:
-        """Учитывает очередной опрос: idle — секунды без ввода, None — неизвестно."""
-        raise NotImplementedError
+        """Учитывает очередной опрос: idle — секунды без ввода, None — неизвестно.
+
+        Разрыв между опросами длиннее минуты во время сидения считается сном компьютера:
+        уход датируется последним подтверждением, а решение о нём — моментом now.
+        """
+        transitions: list[Transition] = []
+        if self.state is State.SITTING and now - self._last_tick > _SLEEP_GAP_S:
+            transitions.append(self._change(self.last_confirmed, "sleep", State.AWAY, now))
+        self._last_tick = now
+        if idle is not None:
+            transitions += self._take_input(now - idle, now)
+        if self.state is State.PAUSED and self.paused_until is not None:
+            transitions += self._end_pause_in_time(now)
+        if self.state is State.SITTING:
+            transitions += self._apply_limits(now)
+        return transitions
 
     def wants_camera(self, now: float) -> bool:
-        """Пора ли проверить камерой."""
-        raise NotImplementedError
+        """Пора ли проверить камерой.
+
+        Сидя: первая проверка после camera_after_min без ввода (при открытом окне
+        предупреждения — через 20 с), следующие раз в camera_every_min; после ответа «никого»
+        ещё три с шагом confirm_min / 3. Отсутствуя: раз в camera_every_min в течение
+        10 минут после решения об уходе.
+        """
+        every = self.settings.camera_every_min * 60
+        if self.state is State.SITTING:
+            if self._last_check is None:
+                first = _WINDOW_CHECK_S if self.window_open else self.settings.camera_after_min * 60
+                return now >= max(self._last_input, self.state_since) + first
+            if self._empties:
+                return now >= self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
+            return now >= self._last_check + every
+        if self.state is State.AWAY:
+            since = self._changed_at if self._last_check is None else self._last_check
+            return since + every <= now <= self._search_until
+        return False
 
     def camera_result(self, now: float, check: Check, requested_at: float) -> list[Transition]:
-        """Учитывает ответ проверки камерой, начатой в requested_at."""
-        raise NotImplementedError
+        """Учитывает ответ проверки камерой, начатой в requested_at.
+
+        Ответ на проверку, начатую до последнего ввода или до последней смены состояния,
+        отбрасывается: он описывает уже неверную картину.
+        """
+        if requested_at < max(self._last_input, self._changed_at):
+            return []
+        self.fault = check is Check.UNAVAILABLE
+        self._last_check = now
+        if self.state is State.SITTING:
+            return self._judge_sitting(check, now)
+        if self.state is State.AWAY and check is Check.PERSON:
+            return [self._change(now, "returned_camera", State.SITTING, now)]
+        return []
 
     def pause(self, now: float, until: float | None) -> list[Transition]:
         """Начинает паузу до until; None — до ручного продолжения."""
-        raise NotImplementedError
+        transition = self._change(now, "pause", State.PAUSED, now)
+        self.paused_until = until
+        return [transition]
 
     def resume(self, now: float) -> list[Transition]:
-        """Заканчивает паузу по команде человека."""
-        raise NotImplementedError
+        """Заканчивает паузу по команде человека; вне паузы ничего не делает."""
+        if self.state is not State.PAUSED:
+            return []
+        # Команду дал человек за компьютером, даже если опрос ещё не увидел его ввод.
+        return [self._change(now, "resume", State.SITTING, now)]
 
     def stop(self, now: float) -> list[Transition]:
         """Закрывает текущий период при выходе из программы."""
-        raise NotImplementedError
+        return [Transition(now, "quit", None)]
 
     def sitting_seconds(self, now: float) -> float:
         """Сколько секунд длится текущее сидение; 0, если человек не сидит."""
-        raise NotImplementedError
+        if self.state is not State.SITTING:
+            return 0.0
+        return now - self.state_since
+
+    def _take_input(self, moment: float, now: float) -> list[Transition]:
+        """Учитывает ввод в момент moment, если он новее уже известного."""
+        if moment <= self._last_input:
+            return []
+        self._last_input = moment
+        if self.state is State.SITTING:
+            self.last_confirmed = max(self.last_confirmed, moment)
+            self._last_seen = max(self._last_seen, moment)
+            self._empties = 0
+            self._last_check = None
+            return []
+        # Ввод до решения об уходе — устаревшее время без ввода, например сразу после сна.
+        if self.state is State.AWAY and moment > self._changed_at:
+            return [self._change(moment, "returned", State.SITTING, now)]
+        return []
+
+    def _end_pause_in_time(self, now: float) -> list[Transition]:
+        """Заканчивает паузу, срок которой вышел: сидит, если ввод был недавно."""
+        if self.paused_until is None or now < self.paused_until:
+            return []
+        recent = now - self._last_input < self.settings.camera_after_min * 60
+        return [self._change(now, "resume", State.SITTING if recent else State.AWAY, now)]
+
+    def _apply_limits(self, now: float) -> list[Transition]:
+        """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""
+        if self.fault and now - self.last_confirmed >= _FAULT_GRACE_S:
+            return [self._change(self.last_confirmed, "camera_fault", State.AWAY, now)]
+        quiet_since = max(self._last_input, self.state_since)
+        if now - quiet_since >= self.settings.no_input_limit_min * 60:
+            # Сидение засчитано, только пока человека видела камера: занятая камера
+            # могла быть забытой вкладкой.
+            transition = self._change(self._last_seen, "no_input", State.AWAY, now)
+            # Два часа без касания: камере, видевшей человека, больше не верим до ввода.
+            self._search_until = -math.inf
+            return [transition]
+        return []
+
+    def _judge_sitting(self, check: Check, now: float) -> list[Transition]:
+        """Учитывает ответ камеры, пока человек сидит."""
+        match check:
+            case Check.PERSON:
+                self.last_confirmed = self._last_seen = now
+                self._empties = 0
+            case Check.BUSY:
+                self.last_confirmed = now
+                self._empties = 0
+            case Check.EMPTY:
+                self._empties += 1
+                if self._empties > _CONFIRM_REPEATS:
+                    return [self._change(self.last_confirmed, "left", State.AWAY, now)]
+            case Check.UNAVAILABLE:
+                self._empties = 0
+        return []
+
+    def _change(self, at: float, reason: str, to: State, now: float) -> Transition:
+        """Начинает период состояния to с момента at по решению, принятому в now."""
+        self._enter(to, at=at, now=now)
+        return Transition(at, reason, to)
+
+    def _enter(self, state: State, at: float, now: float) -> None:
+        self.state = state
+        self.state_since = at
+        self.paused_until = None
+        self._changed_at = now
+        self._search_until = now + _AWAY_CHECKS_S
+        self._last_check = None
+        self._empties = 0
+        if state is State.SITTING:
+            self.last_confirmed = self._last_seen = at

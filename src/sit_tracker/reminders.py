@@ -1,9 +1,9 @@
 """Когда и чем предупреждать о долгом сидении; когда задать вечерний вопрос."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from enum import StrEnum
 
-from sit_tracker.settings import Settings
+from sit_tracker.settings import Mode, Settings
 
 
 class Level(StrEnum):
@@ -19,34 +19,78 @@ class Level(StrEnum):
     """Окно на весь экран на каждом мониторе."""
 
 
+_ESCALATION = (Level.NOTIFY, Level.SOUND, Level.WINDOW)
+"""Уровни предупреждений по порядку в режиме «По нарастающей»; дальше повторяется последний."""
+
+
 class ReminderPolicy:
-    """Расписание предупреждений в пределах одного периода сидения."""
+    """Расписание предупреждений в пределах одного периода сидения.
+
+    Первое предупреждение — при limit_min минутах сидения, следующее — через repeat_min после
+    предыдущего или после откладывания. Уровень зависит от номера предупреждения и режима.
+    """
 
     def __init__(self, settings: Settings) -> None:
-        raise NotImplementedError
+        self._settings = settings
+        self._given = 0
+        self._last: float | None = None
+        """Секунды сидения при последнем предупреждении или откладывании."""
 
     def due(self, sat: float) -> Level | None:
         """Уровень предупреждения, если при sat секундах сидения оно наступило, иначе None.
 
         Наступившее предупреждение считается выданным.
         """
-        raise NotImplementedError
+        if sat < self._next_at():
+            return None
+        self._given += 1
+        self._last = sat
+        return self._level()
 
     def snooze(self, sat: float) -> None:
         """Откладывает следующее предупреждение на repeat_min от sat."""
-        raise NotImplementedError
+        self._last = sat
 
     def update(self, settings: Settings, sat: float) -> None:
-        """Применяет новые настройки, когда человек сидит sat секунд."""
-        raise NotImplementedError
+        """Применяет новые настройки, когда человек сидит sat секунд.
+
+        Порог выше sat начинает расписание заново; новые режим и повтор действуют сразу.
+        """
+        self._settings = settings
+        if settings.limit_min * 60 > sat:
+            self.reset()
 
     def reset(self) -> None:
         """Начинает расписание заново для нового периода сидения."""
-        raise NotImplementedError
+        self._given = 0
+        self._last = None
+
+    def _next_at(self) -> float:
+        if self._last is None:
+            return self._settings.limit_min * 60
+        return self._last + self._settings.repeat_min * 60
+
+    def _level(self) -> Level:
+        match self._settings.mode:
+            case Mode.SOFT:
+                return Level.NOTIFY
+            case Mode.ESCALATING:
+                return _ESCALATION[min(self._given, len(_ESCALATION)) - 1]
+            case Mode.HARD:
+                return Level.FULLSCREEN
 
 
 def evening_due(
     settings: Settings, now_local: datetime, sitting: bool, last_asked: date | None
 ) -> bool:
-    """Пора ли задать вечерний вопрос о самочувствии."""
-    raise NotImplementedError
+    """Пора ли задать вечерний вопрос о самочувствии.
+
+    Пора, если вопрос включён, человек сидит, местное время не раньше evening_time и сегодня
+    вопрос ещё не задавали.
+    """
+    return (
+        settings.evening_enabled
+        and sitting
+        and last_asked != now_local.date()
+        and now_local.time() >= time.fromisoformat(settings.evening_time)
+    )

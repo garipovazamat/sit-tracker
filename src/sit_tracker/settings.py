@@ -1,8 +1,15 @@
 """Настройки программы и их файл."""
 
-from dataclasses import dataclass
+import json
+import logging
+import os
+import re
+from dataclasses import asdict, dataclass, fields, replace
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
 
 
 class Mode(StrEnum):
@@ -48,30 +55,114 @@ RANGES: dict[str, tuple[float, float]] = {
 }
 """Допустимые значения числовых настроек, включая границы."""
 
+_HH_MM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
 
 def load(path: Path) -> Settings:
     """Читает настройки; неверное или отсутствующее поле получает значение по умолчанию.
 
     Нечитаемый файл сохраняется рядом с суффиксом «.bak», и возвращаются настройки по умолчанию.
     """
-    raise NotImplementedError
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return Settings()
+    except ValueError as error:  # сюда входят и ошибки JSON, и ошибки UTF-8
+        return _keep_aside(path, error)
+    if not isinstance(data, dict):
+        return _keep_aside(path, "в файле не объект JSON")
+    values: dict[str, Any] = {}  # проверены _checked: тип каждого значения совпадает с полем
+    for field in fields(Settings):
+        if field.name in data:
+            try:
+                values[field.name] = _checked(field.name, data[field.name])
+            except ValueError:
+                log.warning(
+                    "Настройка %s=%r неверна, взято значение по умолчанию",
+                    field.name,
+                    data[field.name],
+                )
+    return replace(Settings(), **values)
+
+
+def _keep_aside(path: Path, reason: object) -> Settings:
+    """Переименовывает нечитаемый файл настроек в «.bak» и даёт настройки по умолчанию."""
+    backup = path.with_name(path.name + ".bak")
+    path.replace(backup)
+    log.warning("Файл настроек %s не прочитан (%s), он сохранён как %s", path, reason, backup)
+    return Settings()
+
+
+def _checked(name: str, value: object) -> object:
+    """Значение поля name из файла в том виде, в каком его хранит Settings.
+
+    Если значение не подходит полю, ValueError.
+    """
+    if name in RANGES:
+        low, high = RANGES[name]
+        if isinstance(value, int | float) and low <= value <= high:
+            return float(value)
+    elif name == "mode":
+        if isinstance(value, str):
+            return Mode(value)
+    elif name == "camera":
+        if value is None or isinstance(value, str):
+            return value
+    elif name == "evening_enabled":
+        if isinstance(value, bool):
+            return value
+    elif name == "evening_time" and isinstance(value, str) and _HH_MM.fullmatch(value):
+        return value
+    raise ValueError(name)
 
 
 def save(path: Path, s: Settings) -> None:
     """Записывает настройки целиком: файл либо прежний, либо новый."""
-    raise NotImplementedError
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w", encoding="utf-8") as file:
+        json.dump(asdict(s), file, ensure_ascii=False, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    temporary.replace(path)
 
 
 def changed(old: Settings | None, new: Settings) -> dict[str, str]:
-    """Поля new, отличающиеся от old, со значениями в виде текста; без old — все поля."""
-    raise NotImplementedError
+    """Поля new, отличающиеся от old, со значениями в виде текста; без old — все поля.
+
+    Числа пишутся без лишнего «.0», логические значения — true и false, отсутствие камеры —
+    пустой строкой.
+    """
+    return {
+        field.name: _as_text(getattr(new, field.name))
+        for field in fields(Settings)
+        if old is None or getattr(old, field.name) != getattr(new, field.name)
+    }
+
+
+def _as_text(value: object) -> str:
+    match value:
+        case None:
+            return ""
+        case bool():
+            return json.dumps(value)
+        case int() | float():
+            return f"{value:g}"
+        case _:
+            return str(value)
 
 
 def data_dir() -> Path:
     """Папка журнала и моделей с учётом XDG_DATA_HOME; создаётся, если её нет."""
-    raise NotImplementedError
+    return _program_dir("XDG_DATA_HOME", Path(".local", "share"))
 
 
 def config_dir() -> Path:
     """Папка настроек с учётом XDG_CONFIG_HOME; создаётся, если её нет."""
-    raise NotImplementedError
+    return _program_dir("XDG_CONFIG_HOME", Path(".config"))
+
+
+def _program_dir(variable: str, default_in_home: Path) -> Path:
+    base = os.environ.get(variable) or Path.home() / default_in_home
+    folder = Path(base) / "sit-tracker"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
