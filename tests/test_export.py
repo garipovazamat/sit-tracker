@@ -1,30 +1,12 @@
 """Выгрузка в CSV: точные строки periods.csv и wellbeing.csv."""
 
-from collections.abc import Iterator
-from contextlib import closing
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-import pytest
-
+from common import AWAY, MOSCOW, PAUSED, SITTING, moscow
 from sit_tracker.export import export_csv
 from sit_tracker.journal import Journal
-from sit_tracker.presence import Reason, State, Transition
-
-SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
-MOSCOW = ZoneInfo("Europe/Moscow")
-
-
-@pytest.fixture
-def journal(tmp_path: Path) -> Iterator[Journal]:
-    with closing(Journal(tmp_path / "journal.db")) as journal:
-        yield journal
-
-
-def moscow(day: int, hour: int, minute: int = 0) -> float:
-    """Секунды Unix для московского времени в декабре 2026 года."""
-    return datetime(2026, 12, day, hour, minute, tzinfo=MOSCOW).timestamp()
+from sit_tracker.presence import Reason, Transition
 
 
 def read_lines(path: Path) -> list[str]:
