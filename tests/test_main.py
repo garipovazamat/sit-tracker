@@ -141,6 +141,8 @@ class Desktop:
         for process in self._started:
             process.kill()
             process.communicate(timeout=10)
+        # Если тест упал, notify-send мог остаться ждать: он дождётся конца файла и закончит работу.
+        os.close(os.open(self._folder / "answer", os.O_RDWR))
         sys.stderr.write(self.errors)  # видно, если тест упал
         os.close(self._shown)
 
