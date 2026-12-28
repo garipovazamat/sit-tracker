@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QCoreApplication, QObject, QTimer
+from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 
 from sit_tracker.background_check import BackgroundCheck
@@ -96,17 +96,21 @@ class App(QObject):
         self._timer.setInterval(_POLL_MS)
         self._timer.timeout.connect(self._controller.step)
 
-        self.tray = Tray()
-        self.tray.mode_chosen.connect(self._change_mode)
-        self.tray.pause_chosen.connect(self._controller.pause)
-        self.tray.resume_chosen.connect(self._controller.resume)
-        self.tray.settings_clicked.connect(self._open_settings)
-        self.tray.export_clicked.connect(self._open_export)
-        self.tray.quit_clicked.connect(self.quit)
+        self.tray = self._create_tray()
         self._reminder = ReminderWindow()
         self._reminder.snoozed.connect(self._controller.snooze)
         # Кнопка есть только в уведомлении с вечерним вопросом.
         notifier.clicked.connect(self._open_wellbeing)
+
+    def _create_tray(self) -> Tray:
+        tray = Tray()
+        tray.mode_chosen.connect(self._change_mode)
+        tray.pause_chosen.connect(self._controller.pause)
+        tray.resume_chosen.connect(self._controller.resume)
+        tray.settings_clicked.connect(self._open_settings)
+        tray.export_clicked.connect(self._open_export)
+        tray.quit_clicked.connect(self.quit)
+        return tray
 
     def start(self) -> None:
         """Показывает иконку и начинает следить."""
@@ -123,7 +127,7 @@ class App(QObject):
         # Раньше, чем Qt начнёт закрывать окна: закрытое ею окно предупреждения записалось бы
         # как отложенное.
         self.finish()
-        QCoreApplication.quit()
+        QApplication.quit()
 
     def finish(self) -> None:
         """Перестаёт следить и заканчивает период; повторный вызов ничего не меняет."""

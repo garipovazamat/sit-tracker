@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 _LOG_BYTES = 1_000_000
 """Наибольший размер файла лога; кроме него хранится один прежний."""
 _NOTIFICATION_WAIT_MS = 5000
+"""Сколько вторая копия ждёт, пока покажется её уведомление."""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,12 +100,11 @@ def _run(application: QApplication, lock: QLockFile) -> int:
         app = App(
             config_dir() / "settings.json", journal, camera, notifier, Clock(), find_time_zone()
         )
-        signals = _quit_on_signals(app)
+        _quit_on_signals(app)
         # Qt может закончить работу и сама, например при выходе из сеанса.
         application.aboutToQuit.connect(app.finish)
         app.start()
         code = application.exec()
-        delete(signals)
         # Вместе с notifier завершается и notify-send, который ещё ждёт нажатия.
         delete(notifier)
     log.info("Программа закрыта")
@@ -195,17 +195,15 @@ def _create_camera_check() -> BackgroundCheck | None:
     return BackgroundCheck(CameraChecker(detector.find).check)
 
 
-def _quit_on_signals(app: App) -> QSocketNotifier:
-    """Заканчивает программу по SIGTERM и SIGINT, пока жив возвращённый объект."""
+def _quit_on_signals(app: App) -> None:
+    """Заканчивает программу по SIGTERM и SIGINT так же, как пункт меню «Выход»."""
     # Обработчики сигналов Python вызывает между своими командами, а их нет, пока работает
     # цикл событий Qt. Поэтому цикл будит байт, который при сигнале попадает в канал.
     received, wakeup = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     signal.set_wakeup_fd(wakeup)
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: None)
-    notifier = QSocketNotifier(received, QSocketNotifier.Type.Read)
-    notifier.activated.connect(app.quit)
-    return notifier
+    QSocketNotifier(received, QSocketNotifier.Type.Read, app).activated.connect(app.quit)
 
 
 def _translate_qt_windows(application: QApplication) -> None:
