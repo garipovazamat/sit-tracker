@@ -77,7 +77,8 @@ class _Window(QWidget):
     def __init__(self, message: str, snooze_label: str) -> None:
         super().__init__(
             None,
-            # Tool: окна нет в списке окон, и GNOME не сообщает, что оно ждёт внимания.
+            # Tool: GNOME ставит окно туда, куда просит программа, не даёт ему фокус при
+            # появлении и не шлёт уведомление, что окно ждёт внимания.
             Qt.WindowType.Tool
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowDoesNotAcceptFocus,
@@ -100,7 +101,8 @@ class _Window(QWidget):
         self._set_text_height(screen.size().width() // 20)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setGeometry(screen.geometry())
-        # Не showFullScreen(): он просит для окна фокус.
+        # Не showFullScreen(): он просит для окна фокус. А после показа GNOME уже не
+        # развернёт окно Tool на весь экран.
         self.setWindowState(Qt.WindowState.WindowFullScreen)
         self.show()
 

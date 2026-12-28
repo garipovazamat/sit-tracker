@@ -93,7 +93,7 @@ class _NotifySend(QProcess):
 
     def _report_failure_and_delete(self, exit_code: int) -> None:
         if exit_code != 0 and not self._cancelled:
-            message = self.readAllStandardError().toStdString().strip()
+            message = bytes(self.readAllStandardError().data()).decode(errors="replace").strip()
             log.warning("Уведомление не показано, код %d: %s", exit_code, message)
         self.deleteLater()
 

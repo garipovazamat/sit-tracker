@@ -35,6 +35,8 @@ class FakeNotifySend:
     """Программа notify-send в отдельной папке: записывает вызовы и ведёт себя, как велел тест."""
 
     def __init__(self, folder: Path) -> None:
+        (folder / "stdbuf").symlink_to(STDBUF)
+        self._folder = folder
         self._program = folder / "notify-send"
         self._calls = folder / "calls"
         self._calls.touch()
@@ -60,6 +62,13 @@ class FakeNotifySend:
     def fail(self, notification_id: int, message: str) -> None:
         """Следующие вызовы печатают номер, как и настоящая программа, но кончаются ошибкой."""
         self._install(f"puts(b'{notification_id}')", f"sys.exit('{message}')")
+
+    def hide(self, program: str) -> None:
+        """Убирает notify-send или stdbuf, через который он запускается."""
+        (self._folder / program).rename(self._folder / f"hidden-{program}")
+
+    def bring_back(self, program: str) -> None:
+        (self._folder / f"hidden-{program}").rename(self._folder / program)
 
     def finish(self, *printed: str) -> None:
         """Ждущая программа печатает строки printed и завершается."""
@@ -107,10 +116,9 @@ class FakeNotifySend:
 
 @pytest.fixture
 def notify_send(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeNotifySend]:
-    """Поддельная программа вместо настоящей; пока тест не задал её поведение, программы нет."""
+    """Поддельная программа вместо настоящей."""
     folder = tmp_path / "bin"
     folder.mkdir()
-    (folder / "stdbuf").symlink_to(STDBUF)
     monkeypatch.setenv("PATH", str(folder))
     with closing(FakeNotifySend(folder)) as program:
         yield program
@@ -262,21 +270,24 @@ def test_text_starting_with_dash_is_not_taken_for_option(notify_send: FakeNotify
     assert (call.title, call.body, call.replace_id) == ("-r", "-5 минут", None)
 
 
+@pytest.mark.parametrize("missing", ["notify-send", "stdbuf"])
 def test_notifications_work_again_once_missing_program_appears(
-    notify_send: FakeNotifySend, caplog: pytest.LogCaptureFixture
+    notify_send: FakeNotifySend, caplog: pytest.LogCaptureFixture, missing: str
 ) -> None:
-    # arrange: программы notify-send нет
+    # arrange
     notifier = Notifier()
+    notify_send.show(notification_id=7)
+    notify_send.hide(missing)
 
     # act
     notifier.send("reminder", "Пора встать", "Вы сидите 30 минут")
     wait_until(lambda: caplog.messages)
-    notify_send.show(notification_id=7)
+    notify_send.bring_back(missing)
     notifier.send("reminder", "Пора встать", "Вы сидите 35 минут")
     wait_until(lambda: notify_send.running == [False])
 
     # assert
-    assert "notify-send" in caplog.text
+    assert missing in caplog.text
     assert [call.body for call in notify_send.calls] == ["Вы сидите 35 минут"]
 
 

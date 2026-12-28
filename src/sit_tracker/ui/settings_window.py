@@ -5,7 +5,7 @@ from typing import Any
 
 from cv2.typing import MatLike
 from PySide6.QtCore import QLocale, Qt, QTime, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage, QPixmap, QValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -131,6 +131,8 @@ class SettingsWindow(QDialog):
         self._form.setRowVisible(self._frame, not frame.isNull())
 
     def _save(self) -> None:
+        for box in self._durations.values():
+            box.interpretText()
         changed = {
             name: value for name, value in self._read_fields().items() if value != self._shown[name]
         }
@@ -149,7 +151,7 @@ class SettingsWindow(QDialog):
 
 
 class _MinutesBox(QDoubleSpinBox):
-    """Поле для минут, которое не показывает лишних нулей."""
+    """Поле для минут: не показывает лишних нулей и понимает точку как запятую."""
 
     def __init__(self, low: float, high: float) -> None:
         super().__init__()
@@ -159,6 +161,14 @@ class _MinutesBox(QDoubleSpinBox):
 
     def textFromValue(self, value: float) -> str:  # noqa: N802 — имя задаёт Qt
         return number_text(value)
+
+    def validate(self, text: str, position: int) -> tuple[QValidator.State, str, int]:
+        # Иначе Qt молча пропустит точку, и 2.5 превратится в 25.
+        return super().validate(text.replace(".", ","), position)
+
+    def fixup(self, text: str) -> str:
+        # Набрать можно только слишком маленькое число: Qt вернул бы вместо него прежнее.
+        return number_text(self.minimum()) + self.suffix() if self.cleanText() else text
 
 
 def _create_camera_list(chosen: str | None, cameras: list[Camera]) -> QComboBox:

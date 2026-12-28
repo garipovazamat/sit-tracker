@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from PySide6.QtCore import QTime
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QCheckBox, QLabel, QTimeEdit
 
 from sit_tracker.camera import Camera, CheckResult
@@ -178,6 +179,31 @@ def test_number_outside_allowed_range_becomes_nearest_allowed(
 
     # assert
     assert saved == [expected]
+
+
+@pytest.mark.parametrize(
+    ("typed", "limit_min"),
+    [
+        pytest.param("2,5", 2.5, id="comma"),
+        pytest.param("2.5", 2.5, id="dot"),
+        pytest.param("0,5", 1, id="less_than_allowed"),
+    ],
+)
+def test_typed_number_is_saved(typed: str, limit_min: float) -> None:
+    # arrange
+    window = SettingsWindow(Settings(limit_min=30), cameras=[])
+    saved: list[Settings] = []
+    window.saved.connect(saved.append)
+    window.show()
+    limit = field(window, "Предупреждать после")
+
+    # act
+    limit.selectAll()
+    QTest.keyClicks(limit, typed)
+    click(window, "Сохранить")
+
+    # assert
+    assert saved == [Settings(limit_min=limit_min)]
 
 
 def test_cancelled_changes_are_not_saved() -> None:
