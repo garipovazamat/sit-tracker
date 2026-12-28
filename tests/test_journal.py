@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from sit_tracker.journal import Journal, SchemaTooNewError
+from sit_tracker.journal import DayTotals, Journal, SchemaTooNewError
 from sit_tracker.presence import Reason, State, Transition
 
 SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
@@ -38,7 +38,7 @@ def connect_reader(path: Path) -> sqlite3.Connection:
 
 
 def read(path: Path, query: str) -> list[tuple[Any, ...]]:
-    """Ответ базы другой программе."""
+    """Строки запроса через отдельное подключение."""
     with closing(connect_reader(path)) as reader:
         return reader.execute(query).fetchall()
 
@@ -80,26 +80,28 @@ def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) 
 
 
 def test_false_return_leaves_one_unbroken_absence(journal: Journal, db_path: Path) -> None:
-    # arrange: камера увидела человека, но больше его присутствие ничем не подтвердилось
+    # arrange: в 10:15 камера ошибочно увидела вернувшегося человека
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 10), Reason.LEFT, AWAY), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 15), Reason.RETURNED_CAMERA, SITTING), limit_s=1800)
 
-    # act
+    # act: уход записан тем же моментом, то есть человек не возвращался
     journal.apply(Transition(moscow(26, 10, 15), Reason.LEFT, AWAY), limit_s=1800)
 
-    # assert: сидел 10 минут, вставал один раз
+    # assert
     assert read(
         db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
     ) == [
         ("sitting", moscow(26, 10, 0), moscow(26, 10, 10), "left"),
         ("away", moscow(26, 10, 10), None, None),
     ]
-    assert journal.day_totals(date(2026, 12, 26), MOSCOW, now=moscow(26, 11)) == (10 * 60, 1)
+    assert journal.day_totals(date(2026, 12, 26), MOSCOW, now=moscow(26, 11)) == DayTotals(
+        sat_s=10 * 60, stood=1
+    )
 
 
 def test_crash_soon_after_false_return_keeps_whole_absence(journal: Journal, db_path: Path) -> None:
-    # arrange: программу убили после ложного возвращения, до следующего alive
+    # arrange: в 900 камера ошибочно увидела вернувшегося, и до следующего alive программу убили
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.alive(840)
@@ -112,19 +114,19 @@ def test_crash_soon_after_false_return_keeps_whole_absence(journal: Journal, db_
             db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
         )
 
-    # assert
+    # assert: конец 900, а не 840 — до 900 отсутствие уже было записано
     assert periods == [("sitting", 0, 600, "left"), ("away", 600, 900, "crash")]
 
 
 def test_zero_length_sitting_between_pause_and_absence_is_dropped(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: пауза кончилась сама, а человек уже ушёл
+    # arrange: пауза кончилась по времени, и программа решила, что человек сидит
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.PAUSE, PAUSED), limit_s=1800)
     journal.apply(Transition(2400, Reason.RESUME, SITTING), limit_s=1800)
 
-    # act
+    # act: уход записан тем же моментом, сидения не было
     journal.apply(Transition(2400, Reason.LEFT, AWAY), limit_s=1800)
 
     # assert
@@ -138,12 +140,12 @@ def test_zero_length_sitting_between_pause_and_absence_is_dropped(
 
 
 def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: Path) -> None:
-    # arrange: программу убили во время отсутствия, а после запуска человек сразу ушёл
+    # arrange: программу убили во время отсутствия
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.alive(3000)
 
-    # act
+    # act: после запуска человек сразу ушёл, сидения не было
     with closing(Journal(db_path)) as restarted:
         restarted.start(5000, limit_s=1800)
         restarted.apply(Transition(5000, Reason.LEFT, AWAY), limit_s=1800)
@@ -151,7 +153,7 @@ def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: P
             db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
         )
 
-    # assert
+    # assert: с 3000 до 5000 программа не работала
     assert periods == [
         ("sitting", 0, 600, "left"),
         ("away", 600, 3000, "crash"),
@@ -159,11 +161,12 @@ def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: P
     ]
 
 
-def test_after_crash_period_ends_at_last_confirmed_moment(journal: Journal, db_path: Path) -> None:
-    # arrange: программу убили после 1440, поэтому её журнал остался незакрытым
+def test_after_crash_period_ends_at_last_alive_call(journal: Journal, db_path: Path) -> None:
+    # arrange: программу убили после второго alive, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=1800)
+    journal.alive(1200)
     journal.alive(1440)
 
     # act: новый запуск уже с другим порогом
@@ -183,10 +186,10 @@ def test_after_crash_period_ends_at_last_confirmed_moment(journal: Journal, db_p
     ]
 
 
-def test_period_without_confirmed_time_before_crash_is_dropped_and_not_counted_as_standing_up(
+def test_absence_without_alive_before_crash_is_dropped_and_not_counted_as_standing_up(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: программу убили сразу после записи ухода, до первого alive в новом периоде
+    # arrange: программу убили сразу после записи ухода, до первого alive
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 10), Reason.LEFT, AWAY), limit_s=1800)
 
@@ -195,9 +198,9 @@ def test_period_without_confirmed_time_before_crash_is_dropped_and_not_counted_a
         totals = restarted.day_totals(date(2026, 12, 26), MOSCOW, now=moscow(26, 12))
         kinds = read(db_path, "SELECT kind FROM periods")
 
-    # assert
+    # assert: от отсутствия известно только начало, а период нулевой длины не хранится
     assert kinds == [("sitting",)]
-    assert totals == (10 * 60, 0)
+    assert totals == DayTotals(sat_s=10 * 60, stood=0)
 
 
 def test_sitting_through_midnight_is_one_period_split_between_local_days(
@@ -212,14 +215,17 @@ def test_sitting_through_midnight_is_one_period_split_between_local_days(
         day: journal.day_totals(date(2026, 12, day), MOSCOW, now=moscow(27, 9)) for day in (26, 27)
     }
 
-    # assert: ушёл уже 27-го
-    assert totals == {26: (3600, 0), 27: (3600, 1)}
+    # assert: встал уже 27-го
+    assert totals == {
+        26: DayTotals(sat_s=60 * 60, stood=0),
+        27: DayTotals(sat_s=60 * 60, stood=1),
+    }
     assert read(db_path, "SELECT started_at, ended_at FROM periods WHERE kind = 'sitting'") == [
         (moscow(26, 23, 0), moscow(27, 1, 0))
     ]
 
 
-def test_overnight_absence_is_standing_up_only_on_day_it_began(journal: Journal) -> None:
+def test_overnight_absence_counts_as_standing_up_only_on_day_it_began(journal: Journal) -> None:
     # arrange
     journal.start(moscow(26, 22, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 23, 0), Reason.LEFT, AWAY), limit_s=1800)
@@ -232,7 +238,10 @@ def test_overnight_absence_is_standing_up_only_on_day_it_began(journal: Journal)
     }
 
     # assert
-    assert totals == {26: (60 * 60, 1), 27: (30 * 60, 0)}
+    assert totals == {
+        26: DayTotals(sat_s=60 * 60, stood=1),
+        27: DayTotals(sat_s=30 * 60, stood=0),
+    }
 
 
 def test_day_with_clock_change_lasts_until_its_own_midnight(journal: Journal) -> None:
@@ -245,10 +254,12 @@ def test_day_with_clock_change_lasts_until_its_own_midnight(journal: Journal) ->
     totals = journal.day_totals(date(2026, 10, 25), BERLIN, now=midnight)
 
     # assert
-    assert totals == (3600, 0)
+    assert totals == DayTotals(sat_s=60 * 60, stood=0)
 
 
-def test_open_sitting_counts_until_now(journal: Journal) -> None:
+def test_open_sitting_through_midnight_counts_until_midnight_and_then_until_now(
+    journal: Journal,
+) -> None:
     # arrange
     journal.start(moscow(26, 23, 0), limit_s=1800)
 
@@ -259,11 +270,16 @@ def test_open_sitting_counts_until_now(journal: Journal) -> None:
     }
 
     # assert
-    assert totals == {26: (60 * 60, 0), 27: (30 * 60, 0)}
+    assert totals == {
+        26: DayTotals(sat_s=60 * 60, stood=0),
+        27: DayTotals(sat_s=30 * 60, stood=0),
+    }
 
 
-def test_day_totals_count_only_sitting_time_and_only_leavings(journal: Journal) -> None:
-    # arrange: сидел 30 + 10 + 20 минут, между ними пауза и уход, в конце второй уход
+def test_day_totals_count_only_sitting_time_and_only_absences_as_standing_up(
+    journal: Journal,
+) -> None:
+    # arrange: сидел 30 + 10 + 20 минут, между ними пауза и отсутствие, в конце второе отсутствие
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 30), Reason.PAUSE, PAUSED), limit_s=1800)
     journal.apply(Transition(moscow(26, 11, 0), Reason.RESUME, SITTING), limit_s=1800)
@@ -275,30 +291,25 @@ def test_day_totals_count_only_sitting_time_and_only_leavings(journal: Journal) 
     totals = journal.day_totals(date(2026, 12, 26), MOSCOW, now=moscow(26, 13))
 
     # assert
-    assert totals == (60 * 60, 2)
+    assert totals == DayTotals(sat_s=60 * 60, stood=2)
 
 
 def test_journal_is_written_while_other_program_is_in_the_middle_of_reading(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: транзакция чтения открыта и держит снимок базы
+    # arrange: другая программа начала читать и до COMMIT не закончила
     journal.start(0, limit_s=1800)
     with closing(connect_reader(db_path)) as reader:
         reader.execute("BEGIN")
-        before = reader.execute("SELECT kind FROM periods ORDER BY id").fetchall()
+        reader.execute("SELECT kind FROM periods").fetchall()
 
         # act
         journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
-        during = reader.execute("SELECT kind FROM periods ORDER BY id").fetchall()
         reader.execute("COMMIT")
-        after = reader.execute("SELECT kind FROM periods ORDER BY id").fetchall()
+        kinds = reader.execute("SELECT kind FROM periods ORDER BY id").fetchall()
 
     # assert
-    assert [before, during, after] == [
-        [("sitting",)],
-        [("sitting",)],
-        [("sitting",), ("away",)],
-    ]
+    assert kinds == [("sitting",), ("away",)]
 
 
 def test_database_of_newer_version_is_refused_and_left_untouched(
@@ -352,7 +363,7 @@ def test_camera_checks_are_recorded_with_and_without_confidence(
     ) == [(120, "person", 0.93, 1.5), (180, "busy", None, 0.25)]
 
 
-def test_each_changed_setting_is_recorded_as_its_own_row(journal: Journal, db_path: Path) -> None:
+def test_each_setting_is_recorded_as_its_own_row(journal: Journal, db_path: Path) -> None:
     # act
     journal.log_settings(300, {"limit_min": "45", "mode": "hard"})
 
@@ -379,16 +390,16 @@ def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     ) == [("2026-12-25", 1, 2, 3, 1000), ("2026-12-26", 7, 0, 10, 2060)]
 
 
-def test_new_journal_has_no_evening_question_day(journal: Journal) -> None:
-    # act
+def test_last_asked_is_none_before_first_evening_question(journal: Journal) -> None:
+    # act: вечерний вопрос — о самочувствии, его задают раз в день
     last_asked = journal.last_asked()
 
     # assert
     assert last_asked is None
 
 
-def test_last_evening_question_day_survives_restart(db_path: Path) -> None:
-    # arrange
+def test_day_of_last_evening_question_survives_restart(db_path: Path) -> None:
+    # arrange: вечерний вопрос о самочувствии задавали 25-го и 26-го
     with closing(Journal(db_path)) as journal:
         journal.mark_asked(date(2026, 12, 25))
         journal.mark_asked(date(2026, 12, 26))

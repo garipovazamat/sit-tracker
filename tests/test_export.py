@@ -22,9 +22,9 @@ def journal(tmp_path: Path) -> Iterator[Journal]:
         yield journal
 
 
-def moscow(hour: int, minute: int, second: float = 0) -> float:
-    """Секунды Unix для московского времени 26 декабря 2026 года."""
-    return datetime(2026, 12, 26, hour, minute, tzinfo=MOSCOW).timestamp() + second
+def moscow(day: int, hour: int, minute: int = 0) -> float:
+    """Секунды Unix для московского времени в декабре 2026 года."""
+    return datetime(2026, 12, day, hour, minute, tzinfo=MOSCOW).timestamp()
 
 
 def read_lines(path: Path) -> list[str]:
@@ -32,12 +32,11 @@ def read_lines(path: Path) -> list[str]:
 
 
 def test_closed_periods_are_exported_and_open_one_is_not(journal: Journal, tmp_path: Path) -> None:
-    # arrange: последний период, отсутствие с 11:17, ещё не закрыт
-    journal.start(moscow(10, 0, 0.25), limit_s=30 * 60)
-    journal.apply(Transition(moscow(10, 41, 0.25), Reason.LEFT, AWAY), limit_s=30 * 60)
-    journal.apply(Transition(moscow(10, 46, 0.25), Reason.PAUSE, PAUSED), limit_s=30 * 60)
-    journal.apply(Transition(moscow(11, 16, 20), Reason.RESUME, SITTING), limit_s=30 * 60)
-    journal.apply(Transition(moscow(11, 17, 0), Reason.LEFT, AWAY), limit_s=30 * 60)
+    # arrange: последний период, сидение с 11:16, ещё не закрыт
+    journal.start(moscow(26, 10, 0), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 10, 41), Reason.LEFT, AWAY), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 10, 46), Reason.PAUSE, PAUSED), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 11, 16), Reason.RESUME, SITTING), limit_s=30 * 60)
 
     # act
     export_csv(journal, tmp_path, MOSCOW)
@@ -47,8 +46,43 @@ def test_closed_periods_are_exported_and_open_one_is_not(journal: Journal, tmp_p
         "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
         "сидит,2026-12-26T10:00:00+03:00,2026-12-26T10:41:00+03:00,41.0,11.0,left",
         "отсутствует,2026-12-26T10:41:00+03:00,2026-12-26T10:46:00+03:00,5.0,,pause",
-        "пауза,2026-12-26T10:46:00+03:00,2026-12-26T11:16:20+03:00,30.3,,resume",
-        "сидит,2026-12-26T11:16:20+03:00,2026-12-26T11:17:00+03:00,0.7,0.0,left",
+        "пауза,2026-12-26T10:46:00+03:00,2026-12-26T11:16:00+03:00,30.0,,resume",
+    ]
+
+
+def test_excess_is_zero_below_limit_and_empty_when_not_sitting(
+    journal: Journal, tmp_path: Path
+) -> None:
+    # arrange: сидел меньше порога в 30 минут, а отсутствовал дольше
+    journal.start(moscow(26, 10, 0), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 10, 20), Reason.LEFT, AWAY), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 11, 5), Reason.RETURNED, SITTING), limit_s=30 * 60)
+
+    # act
+    export_csv(journal, tmp_path, MOSCOW)
+
+    # assert
+    assert read_lines(tmp_path / "periods.csv") == [
+        "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
+        "сидит,2026-12-26T10:00:00+03:00,2026-12-26T10:20:00+03:00,20.0,0.0,left",
+        "отсутствует,2026-12-26T10:20:00+03:00,2026-12-26T11:05:00+03:00,45.0,,returned",
+    ]
+
+
+def test_fractions_of_second_are_cut_and_minutes_are_rounded_to_tenths(
+    journal: Journal, tmp_path: Path
+) -> None:
+    # arrange: сидел с 10:00:00,75 до 10:00:40,75 — 40 секунд, это 0,67 минуты
+    journal.start(moscow(26, 10, 0) + 0.75, limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 10, 0) + 40.75, Reason.LEFT, AWAY), limit_s=30 * 60)
+
+    # act
+    export_csv(journal, tmp_path, MOSCOW)
+
+    # assert
+    assert read_lines(tmp_path / "periods.csv") == [
+        "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
+        "сидит,2026-12-26T10:00:00+03:00,2026-12-26T10:00:40+03:00,0.7,0.0,left",
     ]
 
 
@@ -56,10 +90,10 @@ def test_excess_is_counted_from_limit_in_force_when_sitting_ended(
     journal: Journal, tmp_path: Path
 ) -> None:
     # arrange: порог меняли посреди сидения — в первом с 30 минут на 10, во втором с 10 на 25
-    journal.start(moscow(10, 0), limit_s=30 * 60)
-    journal.apply(Transition(moscow(10, 41), Reason.LEFT, AWAY), limit_s=10 * 60)
-    journal.apply(Transition(moscow(11, 0), Reason.RETURNED, SITTING), limit_s=10 * 60)
-    journal.apply(Transition(moscow(11, 40), Reason.QUIT, None), limit_s=25 * 60)
+    journal.start(moscow(26, 10, 0), limit_s=30 * 60)
+    journal.apply(Transition(moscow(26, 10, 41), Reason.LEFT, AWAY), limit_s=10 * 60)
+    journal.apply(Transition(moscow(26, 11, 0), Reason.RETURNED, SITTING), limit_s=10 * 60)
+    journal.apply(Transition(moscow(26, 11, 40), Reason.QUIT, None), limit_s=25 * 60)
 
     # act
     export_csv(journal, tmp_path, MOSCOW)
@@ -73,10 +107,10 @@ def test_excess_is_counted_from_limit_in_force_when_sitting_ended(
     ]
 
 
-def test_wellbeing_answers_are_exported_by_day(journal: Journal, tmp_path: Path) -> None:
-    # arrange
-    journal.set_wellbeing(date(2026, 12, 25), back=1, neck=2, head=3, at=1000)
+def test_wellbeing_answers_are_exported_in_day_order(journal: Journal, tmp_path: Path) -> None:
+    # arrange: записаны не по порядку дней
     journal.set_wellbeing(date(2026, 12, 26), back=0, neck=10, head=5, at=2000)
+    journal.set_wellbeing(date(2026, 12, 25), back=1, neck=2, head=3, at=1000)
 
     # act
     export_csv(journal, tmp_path, MOSCOW)

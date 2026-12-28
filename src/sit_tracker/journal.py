@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
+from typing import NamedTuple
 
 from sit_tracker.presence import Reason, State, Transition
 
@@ -52,6 +53,15 @@ class WellbeingAnswer:
     back: int
     neck: int
     head: int
+
+
+class DayTotals(NamedTuple):
+    """Итоги местного дня."""
+
+    sat_s: float
+    """Секунды сидения."""
+    stood: int
+    """Сколько раз человек вставал: число отсутствий, начавшихся в этот день."""
 
 
 class Journal:
@@ -146,12 +156,9 @@ class Journal:
                 (_LAST_ASKED, day.isoformat()),
             )
 
-    def day_totals(self, day: date, tz: tzinfo, now: float) -> tuple[float, int]:
-        """Секунды сидения за местный день и сколько раз человек в этот день вставал.
-
-        Незакрытое сидение считается до момента now.
-        """
-        sat, stood = self._db.execute(
+    def day_totals(self, day: date, tz: tzinfo, now: float) -> DayTotals:
+        """Итоги местного дня; незакрытое сидение считается до момента now."""
+        sat_s, stood = self._db.execute(
             """
             SELECT
               TOTAL(MIN(COALESCE(ended_at, :now), :day_end) - MAX(started_at, :day_start))
@@ -168,7 +175,7 @@ class Journal:
                 "away": State.AWAY,
             },
         ).fetchone()
-        return sat, stood
+        return DayTotals(sat_s, stood)
 
     def finished_periods(self) -> list[FinishedPeriod]:
         """Все закрытые периоды по порядку."""
