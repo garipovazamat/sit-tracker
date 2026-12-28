@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from sit_tracker.controller import Status
-from sit_tracker.presence import State
+from sit_tracker.presence import Check, State
 from sit_tracker.settings import Mode
 
 APP_NAME = "Учёт сидения"
@@ -12,6 +12,13 @@ MODE_NAMES = {
     Mode.SOFT: "Мягко",
     Mode.ESCALATING: "По нарастающей",
     Mode.HARD: "Жёстко",
+}
+
+_CHECK_ANSWERS = {
+    Check.PERSON: "Вижу человека",
+    Check.EMPTY: "Никого не вижу",
+    Check.BUSY: "Камера занята другой программой",
+    Check.UNAVAILABLE: "Камера недоступна или слишком темно",
 }
 
 GREEN = "#2e8b57"
@@ -69,9 +76,18 @@ def snooze_text(minutes: float) -> str:
     return f"Ещё {_minutes_text(minutes)}"
 
 
+def check_text(check: Check, seconds: float) -> str:
+    """Ответ проверки камерой и сколько она длилась."""
+    return f"{_CHECK_ANSWERS[check]} ({_with_comma(f'{seconds:.1f}')} с)"
+
+
 def number_text(value: float) -> str:
     """Число без лишних нулей, с запятой перед дробной частью."""
-    return f"{value:g}".replace(".", ",")
+    return _with_comma(f"{value:g}")
+
+
+def _with_comma(number: str) -> str:
+    return number.replace(".", ",")
 
 
 def _minutes_text(minutes: float) -> str:

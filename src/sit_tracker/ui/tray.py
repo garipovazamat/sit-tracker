@@ -22,6 +22,8 @@ from sit_tracker.ui.texts import MODE_NAMES, IconSpec, icon_spec, today_text
 
 _ICON_SIZES = (22, 32, 44, 64)
 """Размеры иконки в точках: для обычных экранов и экранов двойной плотности."""
+_GRID = 22
+"""Сторона квадрата, в координатах которого нарисована иконка любого размера."""
 
 
 class Tray(QSystemTrayIcon):
@@ -105,10 +107,9 @@ def _draw_pixmap(spec: IconSpec, size: int) -> QPixmap:
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    # Дальше координаты в клетках самой маленькой иконки, 22 на 22.
-    painter.scale(size / 22, size / 22)
+    painter.scale(size / _GRID, size / _GRID)
     painter.setBrush(QColor(spec.color))
-    painter.drawRoundedRect(QRectF(0, 0, 22, 22), 4, 4)
+    painter.drawRoundedRect(QRectF(0, 0, _GRID, _GRID), 4, 4)
     painter.setBrush(_contrasting(QColor(spec.color)))
     if spec.badge:
         painter.drawPath(_fit_text(spec.text, QRectF(1.5, 10, 19, 10.5)))
@@ -135,10 +136,10 @@ def _fit_text(text: str, area: QRectF) -> QPainterPath:
     font.setPixelSize(100)
     path.addText(QPointF(0, 0), font, text)
     digit.addText(QPointF(0, 0), font, "0")
-    letters, height = path.boundingRect(), digit.boundingRect()
-    scale = area.height() / height.height()
+    text_box, digit_box = path.boundingRect(), digit.boundingRect()
+    scale = area.height() / digit_box.height()
     placing = QTransform()
     placing.translate(area.center().x(), area.center().y())
-    placing.scale(min(scale, area.width() / letters.width()), scale)
-    placing.translate(-letters.center().x(), -height.center().y())
+    placing.scale(min(scale, area.width() / text_box.width()), scale)
+    placing.translate(-text_box.center().x(), -digit_box.center().y())
     return placing.map(path)

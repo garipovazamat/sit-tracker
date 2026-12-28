@@ -19,12 +19,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTimeEdit,
     QVBoxLayout,
+    QWidget,
 )
 
 from sit_tracker.camera import Camera, CheckResult
-from sit_tracker.presence import Check
 from sit_tracker.settings import RANGES, Mode, Settings
-from sit_tracker.ui.texts import APP_NAME, MODE_NAMES, number_text
+from sit_tracker.ui.texts import APP_NAME, MODE_NAMES, check_text, number_text
 
 _DURATION_LABELS = {
     "limit_min": "Предупреждать после",
@@ -33,13 +33,6 @@ _DURATION_LABELS = {
     "camera_every_min": "Повторять проверку камерой каждые",
     "confirm_min": "Подтверждать уход в течение",
     "no_input_limit_min": "Считать ушедшим без ввода через",
-}
-
-_CHECK_ANSWERS = {
-    Check.PERSON: "Вижу человека",
-    Check.EMPTY: "Никого не вижу",
-    Check.BUSY: "Камера занята другой программой",
-    Check.UNAVAILABLE: "Камера недоступна или слишком темно",
 }
 
 _FRAME_WIDTH = 320
@@ -57,77 +50,56 @@ class SettingsWindow(QDialog):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}: настройки")
         self._settings = settings
-        self._form = QFormLayout()
+        form = QFormLayout()
         self._durations = {name: _MinutesBox(*RANGES[name]) for name in _DURATION_LABELS}
         for name, box in self._durations.items():
             box.setValue(getattr(settings, name))
-            self._form.addRow(_DURATION_LABELS[name], box)
+            form.addRow(_DURATION_LABELS[name], box)
         self._mode = QComboBox()
         for mode, mode_name in MODE_NAMES.items():
             self._mode.addItem(mode_name, mode)
         self._mode.setCurrentText(MODE_NAMES[settings.mode])
-        self._form.addRow("Режим предупреждений", self._mode)
+        form.addRow("Режим предупреждений", self._mode)
         self._camera = _create_camera_list(settings.camera, cameras)
-        self._form.addRow("Камера", self._camera)
+        form.addRow("Камера", self._camera)
 
-        self._check_button = QPushButton("Проверить камеру")
-        self._check_button.setAutoDefault(False)
-        self._check_button.clicked.connect(self._ask_check)
-        self._answer = QLabel()
-        self._frame = QLabel()
-        self._frame.setObjectName("frame")
-        self.finished.connect(self._frame.clear)
-        self._form.addRow("", self._check_button)
-        self._form.addRow("", self._answer)
-        self._form.addRow("", self._frame)
-        self._show_answer("", QPixmap())
-
-        self._evening_enabled = QCheckBox("включён")
-        self._evening_time = QTimeEdit(QTime.fromString(settings.evening_time, "HH:mm"))
-        self._evening_time.setDisplayFormat("HH:mm")
-        self._evening_time.setEnabled(settings.evening_enabled)
-        self._evening_enabled.setChecked(settings.evening_enabled)
-        self._evening_enabled.toggled.connect(self._evening_time.setEnabled)
-        evening = QHBoxLayout()
-        evening.addWidget(self._evening_enabled)
-        evening.addWidget(self._evening_time)
-        evening.addStretch()
-        self._form.addRow("Вечерний вопрос", evening)
-
+        self._check = _CameraCheck()
+        self._check.asked.connect(self._ask_check)
+        self.finished.connect(self._check.clear)
+        form.addRow("", self._check)
+        form.addRow("Вечерний вопрос", self._create_evening_fields(settings))
         buttons = QDialogButtonBox()
         buttons.addButton("Сохранить", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
-        layout.addLayout(self._form)
+        layout.addLayout(form)
         layout.addWidget(buttons)
         # Окно само растёт под кадр и уменьшается без него.
         layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         self._shown = self._read_fields()
         """Что показывали поля, когда окно открылось."""
 
+    def _create_evening_fields(self, settings: Settings) -> QHBoxLayout:
+        self._evening_enabled = QCheckBox("включён")
+        self._evening_enabled.setChecked(settings.evening_enabled)
+        self._evening_time = QTimeEdit(QTime.fromString(settings.evening_time, "HH:mm"))
+        self._evening_time.setDisplayFormat("HH:mm")
+        self._evening_time.setEnabled(settings.evening_enabled)
+        self._evening_enabled.toggled.connect(self._evening_time.setEnabled)
+        fields = QHBoxLayout()
+        fields.addWidget(self._evening_enabled)
+        fields.addWidget(self._evening_time)
+        fields.addStretch()
+        return fields
+
     def show_check(self, r: CheckResult) -> None:
         """Показывает ответ проверки камерой; кадр хранится, только пока окно открыто."""
-        self._check_button.setEnabled(True)
-        if not self.isVisible():
-            return
-        self._show_answer(
-            f"{_CHECK_ANSWERS[r.check]} ({r.seconds:.1f} с)".replace(".", ","),
-            QPixmap() if r.frame is None else _draw_frame(r.frame),
-        )
+        self._check.show_answer(r)
 
     def _ask_check(self) -> None:
-        self._check_button.setEnabled(False)
-        self._show_answer("", QPixmap())
         self.test_camera.emit(self._camera.currentData())
-
-    def _show_answer(self, text: str, frame: QPixmap) -> None:
-        """Заменяет ответ и кадр; пустые места в окне не занимает."""
-        self._answer.setText(text)
-        self._form.setRowVisible(self._answer, bool(text))
-        self._frame.setPixmap(frame)
-        self._form.setRowVisible(self._frame, not frame.isNull())
 
     def _save(self) -> None:
         for box in self._durations.values():
@@ -168,21 +140,63 @@ class _MinutesBox(QDoubleSpinBox):
         return super().validate(text.replace(".", ","), position)
 
     def fixup(self, text: str) -> str:
-        # Набрать можно только слишком маленькое число: Qt вернул бы вместо него прежнее.
+        # Слишком большое число набрать нельзя, а вместо слишком маленького Qt вернул бы прежнее.
         return number_text(self.minimum()) + self.suffix() if self.cleanText() else text
+
+
+class _CameraCheck(QWidget):
+    """Кнопка проверки камеры, а под ней ответ и кадр, пока они есть."""
+
+    asked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._button = QPushButton("Проверить камеру")
+        self._button.setAutoDefault(False)
+        self._button.clicked.connect(self._ask)
+        self._answer = QLabel()
+        self._frame = QLabel()
+        self._frame.setObjectName("frame")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._button)
+        layout.addWidget(self._answer)
+        layout.addWidget(self._frame)
+        self.clear()
+
+    def show_answer(self, r: CheckResult) -> None:
+        """Показывает ответ вместо прежнего; если окно уже закрыто, ничего не хранит."""
+        self._button.setEnabled(True)
+        if self.isVisible():
+            frame = QPixmap() if r.frame is None else _draw_frame(r.frame)
+            self._replace(check_text(r.check, r.seconds), frame)
+
+    def clear(self) -> None:
+        """Убирает ответ и кадр."""
+        self._replace("", QPixmap())
+
+    def _ask(self) -> None:
+        self._button.setEnabled(False)
+        self.clear()
+        self.asked.emit()
+
+    def _replace(self, answer: str, frame: QPixmap) -> None:
+        self._answer.setText(answer)
+        self._answer.setVisible(bool(answer))
+        self._frame.setPixmap(frame)
+        self._frame.setVisible(not frame.isNull())
 
 
 def _create_camera_list(chosen: str | None, cameras: list[Camera]) -> QComboBox:
     """Список камер, в котором выбрана chosen, даже если она сейчас не подключена."""
-    box = QComboBox()
-    box.addItem("Первая рабочая", None)
     # Камеры с одинаковым именем настройка не различает.
-    names = dict.fromkeys(camera.name for camera in cameras)
-    for name in names:
-        box.addItem(name, name)
-    if chosen is not None and chosen not in names:
-        box.addItem(f"{chosen} (не подключена)", chosen)
-    box.setCurrentIndex([box.itemData(index) for index in range(box.count())].index(chosen))
+    labels: dict[str | None, str] = {None: "Первая рабочая"}
+    labels.update((camera.name, camera.name) for camera in cameras)
+    labels.setdefault(chosen, f"{chosen} (не подключена)")
+    box = QComboBox()
+    for name, label in labels.items():
+        box.addItem(label, name)
+    box.setCurrentIndex(list(labels).index(chosen))
     return box
 
 
