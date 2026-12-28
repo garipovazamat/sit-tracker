@@ -74,15 +74,11 @@ def launch(application: QApplication, show_failure: Callable[[str], None] = show
     показывает причину и возвращает 1.
     """
     _translate_qt_windows(application)
-    lock = _create_lock()
-    if not lock.tryLock(0):
-        if lock.error() is QLockFile.LockError.LockFailedError:
+    try:
+        lock = _take_lock()
+        if lock is None:
             _report_already_running()
             return 0
-        # Две копии портили бы друг другу журнал.
-        show_failure(f"Не удалось создать файл {lock.fileName()}: {lock.error().name}.")
-        return 1
-    try:
         return _run(application, lock)
     except Exception as error:
         log.exception("Программа не запустилась")
@@ -123,12 +119,13 @@ def _exit_during_check(code: int, lock: QLockFile) -> NoReturn:
 
 
 def start_log(file: Path) -> None:
-    """Пишет в file ход работы и необработанные ошибки, в том числе из обработчиков Qt."""
+    """Пишет в file ход работы и необработанные ошибки главного потока, в том числе из слотов Qt."""
     handler = RotatingFileHandler(file, maxBytes=_LOG_BYTES, backupCount=1, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
+    # Из других потоков работает только проверка камерой, а она исключений не бросает.
     sys.excepthook = _log_unhandled
 
 
@@ -152,13 +149,28 @@ def _journal_file() -> Path:
     return data_dir() / "journal.db"
 
 
-def _create_lock() -> QLockFile:
-    """Замок, который держит работающая копия программы."""
+def _take_lock() -> QLockFile | None:
+    """Замок, который держит работающая копия программы; None, если его держит другая копия.
+
+    OSError, если замок не создать: без него две копии портили бы друг другу журнал.
+    """
     folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    if not folder:
+        raise OSError(
+            "нет папки для служебных файлов, проверьте переменную окружения XDG_RUNTIME_DIR"
+        )
     lock = QLockFile(f"{folder}/sit-tracker.lock")
     # По умолчанию замок старше 30 секунд Qt считает брошенным.
     lock.setStaleLockTime(0)
-    return lock
+    if lock.tryLock(0):
+        return lock
+    if lock.error() is QLockFile.LockError.LockFailedError:
+        return None
+    # Подробнее причину Qt не сообщает: без места на диске это UnknownError.
+    raise OSError(
+        f"не записывается файл {lock.fileName()}, проверьте место на диске и права на папку "
+        f"({lock.error().name})"
+    )
 
 
 def _report_already_running() -> None:
