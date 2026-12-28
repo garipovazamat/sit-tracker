@@ -9,6 +9,9 @@ dependencies = [
     "PySide6-Essentials==6.12.1",
 ]
 
+[project.scripts]
+sit-tracker = "sit_tracker.__main__:main"
+
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12"]
 build-backend = "uv_build"
@@ -28,6 +31,10 @@ select = [
 # Русский текст в строках и комментариях — не опечатка в латинице.
 ignore = ["RUF001", "RUF002", "RUF003"]
 
+[tool.ruff.lint.per-file-ignores]
+# Команда setup говорит с человеком в терминале.
+"src/sit_tracker/setup_cmd.py" = ["T20"]
+
 [tool.mypy]
 strict = true
 python_version = "3.12"
@@ -38,6 +45,9 @@ pythonpath = ["tests"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
 filterwarnings = ["error"]
+# Зависший тест не держит прогон: pytest печатает стеки всех потоков и завершается.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
 
 [dependency-groups]
 dev = [
