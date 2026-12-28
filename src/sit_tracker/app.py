@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer
-from PySide6.QtWidgets import QDialog, QFileDialog
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 
 from sit_tracker.background_check import BackgroundCheck
 from sit_tracker.camera import Camera, CheckResult, list_cameras
@@ -85,7 +85,7 @@ class App(QObject):
         self._create_folder_dialog = create_folder_dialog
         self._windows: dict[type[QDialog], QDialog] = {}
         """Последнее открытое окно каждого вида; оно могло уже закрыться."""
-        self._quitting = False
+        self._finished = False
 
         self._controller = Controller(
             load(settings_file), journal, self, clock, idle, self._start_check, in_call, tz
@@ -110,6 +110,8 @@ class App(QObject):
 
     def start(self) -> None:
         """Показывает иконку и начинает следить."""
+        # Программа живёт в трее: её окна открываются и закрываются.
+        QApplication.setQuitOnLastWindowClosed(False)
         self._controller.step()
         self.tray.show()
         self._timer.start()
@@ -117,16 +119,21 @@ class App(QObject):
             self._report_missing_models()
 
     def quit(self) -> None:
-        """Заканчивает период и цикл событий; повторный вызов ничего не меняет."""
-        if not self._quitting:
-            self._quitting = True
-            self._timer.stop()
-            if self._camera is not None:
-                self._camera.stop()
-            # До того, как Qt начнёт закрывать окна: закрытое ею окно предупреждения
-            # записалось бы как отложенное.
-            self._controller.quit()
+        """Выходит из программы."""
+        # Раньше, чем Qt начнёт закрывать окна: закрытое ею окно предупреждения записалось бы
+        # как отложенное.
+        self.finish()
         QCoreApplication.quit()
+
+    def finish(self) -> None:
+        """Перестаёт следить и заканчивает период; повторный вызов ничего не меняет."""
+        if self._finished:
+            return
+        self._finished = True
+        self._timer.stop()
+        if self._camera is not None:
+            self._camera.stop()
+        self._controller.quit()
 
     def show_status(self, s: Status) -> None:
         """Обновляет иконку и меню; без моделей всегда показывает неисправность."""

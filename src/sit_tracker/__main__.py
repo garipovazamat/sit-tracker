@@ -63,28 +63,21 @@ def launch(application: QApplication) -> int:
     Вторая копия только сообщает, что программа уже запущена. Если запуститься нельзя,
     показывает причину и возвращает 1.
     """
-    application.setQuitOnLastWindowClosed(False)
     _translate_qt_windows(application)
     lock = _create_lock()
-    if not lock.tryLock(0) and lock.error() is QLockFile.LockError.LockFailedError:
-        _report_already_running()
-        return 0
+    if not lock.tryLock(0):
+        if lock.error() is QLockFile.LockError.LockFailedError:
+            _report_already_running()
+            return 0
+        # Две копии портили бы друг другу журнал.
+        _show_failure(f"Не удалось создать файл {lock.fileName()}: {lock.error().name}.")
+        return 1
     try:
         return _run(application, lock)
-    except SchemaTooNewError as error:
-        reason = str(error)
-    except sqlite3.OperationalError as error:
-        reason = f"Журнал {_journal_file()} не открылся: {error}."
-    except sqlite3.DatabaseError as error:
-        reason = (
-            f"Журнал {_journal_file()} испорчен: {error}. Программа его не изменила. "
-            "Чтобы начать новый журнал, переименуйте этот файл."
-        )
     except Exception as error:
-        reason = f"Ошибка при запуске: {error}."
-    log.exception("Программа не запустилась")
-    _show_failure(reason)
-    return 1
+        log.exception("Программа не запустилась")
+        _show_failure(_explain_failure(error))
+        return 1
 
 
 def _run(application: QApplication, lock: QLockFile) -> int:
@@ -98,7 +91,8 @@ def _run(application: QApplication, lock: QLockFile) -> int:
             config_dir() / "settings.json", journal, camera, notifier, Clock(), find_time_zone()
         )
         signals = _quit_on_signals(app)
-        application.aboutToQuit.connect(app.quit)
+        # Qt может закончить работу и сама, например при выходе из сеанса.
+        application.aboutToQuit.connect(app.finish)
         app.start()
         code = application.exec()
         delete(signals)
@@ -164,6 +158,22 @@ def _report_already_running() -> None:
     # Вместе с notifier завершился бы и notify-send, ничего не успев показать.
     for process in notifier.findChildren(QProcess):
         process.waitForFinished(_NOTIFICATION_WAIT_MS)
+
+
+def _explain_failure(error: Exception) -> str:
+    """Причина, по которой программа не запустилась, и что с ней делать."""
+    match error:
+        case SchemaTooNewError():
+            return str(error)
+        case sqlite3.OperationalError():
+            return f"Журнал {_journal_file()} не открылся: {error}."
+        case sqlite3.DatabaseError():
+            return (
+                f"Журнал {_journal_file()} испорчен: {error}. Программа его не изменила. "
+                "Чтобы начать новый журнал, переименуйте этот файл."
+            )
+        case _:
+            return f"Ошибка при запуске: {error}."
 
 
 def _show_failure(reason: str) -> None:

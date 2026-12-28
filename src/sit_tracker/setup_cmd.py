@@ -70,5 +70,5 @@ def _create_shortcut() -> Path:
 def _quote(argument: str) -> str:
     """Параметр строки Exec по Desktop Entry Specification."""
     quoted = re.sub(r'(["`$\\])', r"\\\1", argument)
-    # Обратную косую черту и процент ярлык понимает по-своему и вне кавычек.
-    return '"' + quoted.replace("\\", "\\\\").replace("%", "%%") + '"'
+    # Любое значение в ярлыке читается ещё раз: обратная косая черта в нём удваивается.
+    return '"' + quoted.replace("\\", "\\\\") + '"'
