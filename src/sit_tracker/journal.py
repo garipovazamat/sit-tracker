@@ -1,10 +1,30 @@
 """Журнал: периоды, предупреждения, проверки камерой, самочувствие и история настроек в SQLite."""
 
+import sqlite3
 from dataclasses import dataclass
-from datetime import date, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 
 from sit_tracker.presence import Reason, State, Transition
+
+_SCHEMA_VERSION = 1
+_CREATE_SCHEMA = f"""
+BEGIN;
+CREATE TABLE periods (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, started_at REAL NOT NULL,
+  ended_at REAL, end_reason TEXT, limit_s REAL NOT NULL, last_alive_at REAL NOT NULL);
+CREATE TABLE reminders (id INTEGER PRIMARY KEY, at REAL NOT NULL, sat_s REAL NOT NULL,
+  limit_s REAL NOT NULL, mode TEXT NOT NULL, level TEXT NOT NULL,
+  reaction TEXT NOT NULL DEFAULT 'none');
+CREATE TABLE camera_checks (at REAL NOT NULL, result TEXT NOT NULL, confidence REAL, seconds REAL);
+CREATE TABLE wellbeing (day TEXT PRIMARY KEY, back INTEGER, neck INTEGER, head INTEGER,
+  answered_at REAL);
+CREATE TABLE settings_history (at REAL NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+PRAGMA user_version = {_SCHEMA_VERSION};
+COMMIT;
+"""
+_LAST_ASKED = "last_asked"
+"""Ключ meta: день последнего вечернего вопроса."""
 
 
 class SchemaTooNewError(Exception):
@@ -44,10 +64,25 @@ class Journal:
 
         Базу более новой версии не меняет: SchemaTooNewError.
         """
+        self._db = sqlite3.connect(path)
+        (version,) = self._db.execute("PRAGMA user_version").fetchone()
+        if version > _SCHEMA_VERSION:
+            # Иначе закрытие перенесёт в файл базы записи, оставшиеся от убитой программы.
+            self._db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+            self._db.close()
+            raise SchemaTooNewError(
+                f"Журнал {path} создан более новой версией программы: версия базы {version}, "
+                f"эта программа знает только {_SCHEMA_VERSION}. Обновите программу."
+            )
+        if version == 0:
+            self._db.execute("PRAGMA journal_mode = WAL")
+            self._db.executescript(_CREATE_SCHEMA)
+        self._end_crashed_period()
 
     def start(self, at: float, limit_s: float) -> None:
         """Начинает первый после запуска программы период: человек сидит."""
-        raise NotImplementedError
+        with self._db:
+            self._begin_period(State.SITTING, at, limit_s)
 
     def apply(self, t: Transition, limit_s: float) -> None:
         """Закрывает текущий период и начинает следующий; limit_s — порог, действующий при смене.
@@ -55,54 +90,158 @@ class Journal:
         Период нулевой длины исчезает бесследно: если до и после него состояние одно и то же,
         прежний период продолжается.
         """
-        raise NotImplementedError
+        with self._db:
+            vanished = self._end_period(t.at, t.reason, limit_s)
+            if t.to is None or (vanished and self._resume_period(t.to, t.at)):
+                return
+            self._begin_period(t.to, t.at, limit_s)
 
     def alive(self, at: float) -> None:
         """Запоминает момент, которым закроется текущий период, если программа завершится сбоем."""
-        raise NotImplementedError
+        with self._db:
+            self._db.execute("UPDATE periods SET last_alive_at = ? WHERE ended_at IS NULL", (at,))
 
     def add_reminder(self, at: float, sat_s: float, limit_s: float, mode: str, level: str) -> int:
         """Записывает предупреждение и возвращает его номер."""
-        raise NotImplementedError
+        with self._db:
+            (reminder_id,) = self._db.execute(
+                "INSERT INTO reminders (at, sat_s, limit_s, mode, level) VALUES (?, ?, ?, ?, ?)"
+                " RETURNING id",
+                (at, sat_s, limit_s, mode, level),
+            ).fetchone()
+        return int(reminder_id)
 
     def set_reaction(self, reminder_id: int, reaction: str) -> None:
         """Записывает реакцию на предупреждение: snoozed — отложил, stood — встал."""
-        raise NotImplementedError
+        with self._db:
+            self._db.execute(
+                "UPDATE reminders SET reaction = ? WHERE id = ?", (reaction, reminder_id)
+            )
 
     def add_check(self, at: float, result: str, confidence: float | None, seconds: float) -> None:
         """Записывает проверку камерой, которая длилась seconds."""
-        raise NotImplementedError
+        with self._db:
+            self._db.execute(
+                "INSERT INTO camera_checks (at, result, confidence, seconds) VALUES (?, ?, ?, ?)",
+                (at, result, confidence, seconds),
+            )
 
     def log_settings(self, at: float, values: dict[str, str]) -> None:
         """Записывает новые значения настроек."""
-        raise NotImplementedError
+        with self._db:
+            self._db.executemany(
+                "INSERT INTO settings_history (at, name, value) VALUES (?, ?, ?)",
+                [(at, name, value) for name, value in values.items()],
+            )
 
     def set_wellbeing(self, day: date, back: int, neck: int, head: int, at: float) -> None:
         """Записывает ответ на вечерний вопрос вместо прежнего ответа за этот день."""
-        raise NotImplementedError
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO wellbeing (day, back, neck, head, answered_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (day.isoformat(), back, neck, head, at),
+            )
 
     def last_asked(self) -> date | None:
         """День, когда вечерний вопрос задавали в последний раз; None — ещё не задавали."""
-        raise NotImplementedError
+        row = self._db.execute("SELECT value FROM meta WHERE key = ?", (_LAST_ASKED,)).fetchone()
+        return None if row is None else date.fromisoformat(row[0])
 
     def mark_asked(self, day: date) -> None:
         """Запоминает день, когда задан вечерний вопрос."""
-        raise NotImplementedError
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (_LAST_ASKED, day.isoformat()),
+            )
 
     def day_totals(self, day: date, tz: tzinfo, now: float) -> tuple[float, int]:
         """Секунды сидения за местный день и сколько раз человек в этот день вставал.
 
         Незакрытое сидение считается до момента now.
         """
-        raise NotImplementedError
+        sat, stood = self._db.execute(
+            """
+            SELECT
+              TOTAL(MIN(COALESCE(ended_at, :now), :day_end) - MAX(started_at, :day_start))
+                FILTER (WHERE kind = :sitting),
+              COUNT(*) FILTER (WHERE kind = :away AND started_at >= :day_start)
+            FROM periods
+            WHERE started_at < :day_end AND COALESCE(ended_at, :now) > :day_start
+            """,
+            {
+                "day_start": _midnight(day, tz),
+                "day_end": _midnight(day + timedelta(days=1), tz),
+                "now": now,
+                "sitting": State.SITTING,
+                "away": State.AWAY,
+            },
+        ).fetchone()
+        return sat, stood
 
     def finished_periods(self) -> list[FinishedPeriod]:
         """Все закрытые периоды по порядку."""
-        raise NotImplementedError
+        rows = self._db.execute(
+            "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods"
+            " WHERE ended_at IS NOT NULL ORDER BY id"
+        )
+        return [
+            FinishedPeriod(State(kind), started_at, ended_at, Reason(end_reason), limit_s)
+            for kind, started_at, ended_at, end_reason, limit_s in rows
+        ]
 
     def wellbeing_answers(self) -> list[WellbeingAnswer]:
         """Все ответы на вечерний вопрос по дням."""
-        raise NotImplementedError
+        rows = self._db.execute("SELECT day, back, neck, head FROM wellbeing ORDER BY day")
+        return [
+            WellbeingAnswer(date.fromisoformat(day), back, neck, head)
+            for day, back, neck, head in rows
+        ]
 
     def close(self) -> None:
         """Закрывает файл журнала; текущий период остаётся незакрытым."""
+        self._db.close()
+
+    def _end_crashed_period(self) -> None:
+        """Закрывает период, оставшийся открытым после сбоя, последним известным моментом."""
+        with self._db:
+            crashed = self._db.execute(
+                "SELECT last_alive_at, limit_s FROM periods WHERE ended_at IS NULL"
+            ).fetchone()
+            if crashed is not None:
+                last_alive_at, limit_s = crashed
+                self._end_period(last_alive_at, Reason.CRASH, limit_s)
+
+    def _begin_period(self, kind: State, at: float, limit_s: float) -> None:
+        self._db.execute(
+            "INSERT INTO periods (kind, started_at, limit_s, last_alive_at) VALUES (?, ?, ?, ?)",
+            (kind, at, limit_s, at),
+        )
+
+    def _end_period(self, at: float, reason: Reason, limit_s: float) -> bool:
+        """Закрывает текущий период; период нулевой длины удаляет и возвращает True."""
+        vanished = self._db.execute(
+            "DELETE FROM periods WHERE ended_at IS NULL AND started_at = ?", (at,)
+        )
+        if vanished.rowcount:
+            return True
+        self._db.execute(
+            "UPDATE periods SET ended_at = ?, end_reason = ?, limit_s = ? WHERE ended_at IS NULL",
+            (at, reason, limit_s),
+        )
+        return False
+
+    def _resume_period(self, kind: State, at: float) -> bool:
+        """Снова открывает период вида kind, закрытый в момент at; False — такого нет."""
+        resumed = self._db.execute(
+            "UPDATE periods SET ended_at = NULL, end_reason = NULL,"
+            " last_alive_at = MAX(last_alive_at, ended_at) WHERE kind = ? AND ended_at = ?",
+            (kind, at),
+        )
+        return resumed.rowcount > 0
+
+
+def _midnight(day: date, tz: tzinfo) -> float:
+    """Начало местного дня в секундах Unix."""
+    return datetime.combine(day, time.min, tz).timestamp()
