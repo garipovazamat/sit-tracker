@@ -24,7 +24,10 @@ def export_csv(journal: Journal, folder: Path, tz: tzinfo) -> None:
     _write(
         folder / "wellbeing.csv",
         ["день", "спина", "шея", "голова"],
-        [(a.day.isoformat(), a.back, a.neck, a.head) for a in journal.wellbeing_answers()],
+        [
+            (answer.day.isoformat(), answer.back, answer.neck, answer.head)
+            for answer in journal.wellbeing_answers()
+        ],
     )
 
 

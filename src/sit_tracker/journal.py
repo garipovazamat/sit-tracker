@@ -23,6 +23,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = {_SCHEMA_VERSION};
 COMMIT;
 """
+"""Таблицы читают и другие программы, поэтому менять их можно только вместе с версией схемы."""
 _LAST_ASKED = "last_asked"
 """Ключ meta: день последнего вечернего вопроса."""
 
@@ -64,19 +65,7 @@ class Journal:
 
         Базу более новой версии не меняет: SchemaTooNewError.
         """
-        self._db = sqlite3.connect(path)
-        (version,) = self._db.execute("PRAGMA user_version").fetchone()
-        if version > _SCHEMA_VERSION:
-            # Иначе закрытие перенесёт в файл базы записи, оставшиеся от убитой программы.
-            self._db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-            self._db.close()
-            raise SchemaTooNewError(
-                f"Журнал {path} создан более новой версией программы: версия базы {version}, "
-                f"эта программа знает только {_SCHEMA_VERSION}. Обновите программу."
-            )
-        if version == 0:
-            self._db.execute("PRAGMA journal_mode = WAL")
-            self._db.executescript(_CREATE_SCHEMA)
+        self._db = _open_database(path)
         self._end_crashed_period()
 
     def start(self, at: float, limit_s: float) -> None:
@@ -91,10 +80,11 @@ class Journal:
         прежний период продолжается.
         """
         with self._db:
-            vanished = self._end_period(t.at, t.reason, limit_s)
-            if t.to is None or (vanished and self._resume_period(t.to, t.at)):
+            kept = self._end_period(t.at, t.reason, limit_s)
+            if t.to is None:
                 return
-            self._begin_period(t.to, t.at, limit_s)
+            if kept or not self._resume_period(t.to, t.at):
+                self._begin_period(t.to, t.at, limit_s)
 
     def alive(self, at: float) -> None:
         """Запоминает момент, которым закроется текущий период, если программа завершится сбоем."""
@@ -220,17 +210,13 @@ class Journal:
         )
 
     def _end_period(self, at: float, reason: Reason, limit_s: float) -> bool:
-        """Закрывает текущий период; период нулевой длины удаляет и возвращает True."""
-        vanished = self._db.execute(
-            "DELETE FROM periods WHERE ended_at IS NULL AND started_at = ?", (at,)
-        )
-        if vanished.rowcount:
-            return True
-        self._db.execute(
+        """Закрывает текущий период; False — он был нулевой длины и удалён."""
+        self._db.execute("DELETE FROM periods WHERE ended_at IS NULL AND started_at = ?", (at,))
+        ended = self._db.execute(
             "UPDATE periods SET ended_at = ?, end_reason = ?, limit_s = ? WHERE ended_at IS NULL",
             (at, reason, limit_s),
         )
-        return False
+        return ended.rowcount > 0
 
     def _resume_period(self, kind: State, at: float) -> bool:
         """Снова открывает период вида kind, закрытый в момент at; False — такого нет."""
@@ -240,6 +226,24 @@ class Journal:
             (kind, at),
         )
         return resumed.rowcount > 0
+
+
+def _open_database(path: Path) -> sqlite3.Connection:
+    """Подключается к базе; в новом файле создаёт таблицы, базу более новой версии отклоняет."""
+    db = sqlite3.connect(path)
+    (version,) = db.execute("PRAGMA user_version").fetchone()
+    if version > _SCHEMA_VERSION:
+        # Иначе закрытие перенесёт в файл базы записи из -wal, оставшегося от убитой программы.
+        db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+        db.close()
+        raise SchemaTooNewError(
+            f"Журнал {path} создан более новой версией программы: версия базы {version}, "
+            f"эта программа знает только {_SCHEMA_VERSION}. Обновите программу."
+        )
+    if version == 0:  # новый файл: SQLite начинает с нулевой версии
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript(_CREATE_SCHEMA)
+    return db
 
 
 def _midnight(day: date, tz: tzinfo) -> float:
