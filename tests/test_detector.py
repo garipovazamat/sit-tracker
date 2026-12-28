@@ -45,17 +45,20 @@ def test_person_facing_the_camera_is_found_by_face() -> None:
 
 @needs_models
 @pytest.mark.parametrize(
-    ("light", "confidence"),
+    ("brightness_factor", "confidence"),
     [
+        # Случай ловит завышенный порог: с порогом 0.5 вместо 0.35 человек не нашёлся бы.
         pytest.param(1.0, 0.49, id="normal_light"),
         # На затемнённом снимке эта модель увереннее. Случай ловит перепутанный порядок цветов
         # при нормировке: было бы 0.48, а при обычном свете разница не видна.
         pytest.param(0.15, 0.58, id="dim_light"),
     ],
 )
-def test_person_without_visible_face_is_found_by_figure(light: float, confidence: float) -> None:
+def test_person_without_visible_face_is_found_by_figure(
+    brightness_factor: float, confidence: float
+) -> None:
     # arrange: верхние 230 строк снимка — голова, без них остаются плечи и туловище
-    frame = (load_image("astronaut.png")[230:] * light).astype(np.uint8)
+    frame = (load_image("astronaut.png")[230:] * brightness_factor).astype(np.uint8)
 
     # act
     answer = PersonDetector(MODELS).find(frame)
@@ -89,12 +92,12 @@ def test_too_small_person_is_not_counted() -> None:
     answer = PersonDetector(MODELS).find(frame)
 
     # assert: 0.03 — лучшая оценка среди оставшихся, достаточно крупных рамок
-    assert answer == (False, pytest.approx(0.03, abs=0.03))
+    assert answer == (False, pytest.approx(0.03, abs=0.01))
 
 
 @needs_models
 def test_corrupted_face_model_is_refused(tmp_path: Path) -> None:
-    # arrange: модель фигуры исправна
+    # arrange: FACE — модель лица, она испорчена; PERSON — модель фигуры, она исправна
     (tmp_path / FACE.file).write_bytes(b"garbage")
     shutil.copy(MODELS / PERSON.file, tmp_path)
 
@@ -105,7 +108,7 @@ def test_corrupted_face_model_is_refused(tmp_path: Path) -> None:
 
 @needs_models
 def test_missing_figure_model_is_refused(tmp_path: Path) -> None:
-    # arrange: скачивание прервали после модели лица
+    # arrange: скачивание прервали после модели лица FACE, модели фигуры PERSON в папке нет
     shutil.copy(MODELS / FACE.file, tmp_path)
 
     # act, assert

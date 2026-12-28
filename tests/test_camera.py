@@ -1,4 +1,4 @@
-"""Список камер и проверка камерой, есть ли человек; вместо камеры FakeCamera."""
+"""Список камер и проверка камерой, есть ли человек; настоящая камера не включается."""
 
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -14,12 +14,12 @@ from sit_tracker.camera import Camera, CameraChecker, CheckResult, list_cameras
 from sit_tracker.presence import Check
 
 
-def make_shot(brightness: int) -> MatLike:
+def make_frame(brightness: int) -> MatLike:
     """Кадр, залитый одной яркостью."""
     return np.full((48, 64, 3), brightness, np.uint8)
 
 
-WARMING_UP = [make_shot(0)] * 4
+WARMING_UP = [make_frame(0)] * 4
 """Первая секунда съёмки при fps=4: камера ещё не настроила яркость, кадры чёрные."""
 
 
@@ -57,7 +57,8 @@ def make_search(
 def test_person_seen_only_on_the_last_of_four_frames_is_found() -> None:
     # arrange
     camera = FakeCamera(
-        fps=4, frames=[*WARMING_UP, make_shot(100), make_shot(101), make_shot(102), make_shot(103)]
+        fps=4,
+        frames=[*WARMING_UP, make_frame(100), make_frame(101), make_frame(102), make_frame(103)],
     )
     checker = CameraChecker(
         find=make_search(
@@ -81,7 +82,7 @@ def test_nobody_on_any_frame_is_empty_with_the_highest_confidence() -> None:
     # arrange
     camera = FakeCamera(
         fps=4,
-        frames=[*WARMING_UP, make_shot(100), make_shot(101), make_shot(102), make_shot(103)],
+        frames=[*WARMING_UP, make_frame(100), make_frame(101), make_frame(102), make_frame(103)],
     )
     checker = CameraChecker(
         find=make_search(
@@ -100,16 +101,17 @@ def test_nobody_on_any_frame_is_empty_with_the_highest_confidence() -> None:
     assert result == CheckResult(Check.EMPTY, confidence=0.3, seconds=2.0, frame=None)
 
 
-def test_fast_camera_also_gets_a_whole_second_to_settle() -> None:
-    # arrange: 32 кадра в секунду, как у настоящей камеры; всю первую секунду кадры чёрные
+def test_first_second_is_skipped_at_any_frame_rate() -> None:
+    # arrange: 32 кадра в секунду, примерно как у настоящей камеры, а не 4, как в других тестах;
+    # всю первую секунду кадры чёрные
     camera = FakeCamera(
         fps=32,
         frames=[
-            *[make_shot(0)] * 32,
-            make_shot(100),
-            make_shot(100),
-            make_shot(100),
-            make_shot(100),
+            *[make_frame(0)] * 32,
+            make_frame(100),
+            make_frame(100),
+            make_frame(100),
+            make_frame(100),
         ],
     )
     checker = CameraChecker(
@@ -137,8 +139,9 @@ def test_fast_camera_also_gets_a_whole_second_to_settle() -> None:
 def test_room_darker_than_12_on_average_is_unavailable_rather_than_empty(
     brightness: list[int], check: Check, confidence: float | None
 ) -> None:
-    # arrange
-    camera = FakeCamera(fps=4, frames=[*WARMING_UP, *map(make_shot, brightness)])
+    # arrange: brightness — яркость каждого из четырёх кадров по шкале 0–255;
+    # в среднем по четырём кадрам выходит 11 и 12
+    camera = FakeCamera(fps=4, frames=[*WARMING_UP, *map(make_frame, brightness)])
     checker = CameraChecker(
         find=Mock(return_value=(False, 0.1)),
         open_capture=Mock(return_value=camera),
@@ -191,8 +194,9 @@ def test_camera_taken_by_another_program_just_before_opening_is_busy(tmp_path: P
 
 
 def test_camera_taken_by_another_program_while_reading_is_busy() -> None:
-    # arrange
-    camera = FakeCamera(fps=4, frames=[*WARMING_UP, make_shot(100), None])
+    # arrange: кадр с человеком уже снят, но ответ даётся только по всем четырём кадрам:
+    # сбой чтения отменяет проверку целиком
+    camera = FakeCamera(fps=4, frames=[*WARMING_UP, make_frame(100), None])
     checker = CameraChecker(
         find=Mock(return_value=(True, 0.9)),
         open_capture=Mock(return_value=camera),
@@ -204,14 +208,14 @@ def test_camera_taken_by_another_program_while_reading_is_busy() -> None:
     # act
     result = checker.check(name=None)
 
-    # assert
+    # assert: seconds — 6 чтений по 0.25 с, последнее неудачное
     assert result == CheckResult(Check.BUSY, confidence=None, seconds=1.5, frame=None)
     assert camera.released is True
 
 
 def test_camera_unplugged_while_reading_is_unavailable() -> None:
-    # arrange
-    camera = FakeCamera(fps=4, frames=[*WARMING_UP, make_shot(100), None])
+    # arrange: как и при занятой камере, снятый до сбоя кадр с человеком не учитывается
+    camera = FakeCamera(fps=4, frames=[*WARMING_UP, make_frame(100), None])
     checker = CameraChecker(
         find=Mock(return_value=(True, 0.9)),
         open_capture=Mock(return_value=camera),
@@ -223,7 +227,7 @@ def test_camera_unplugged_while_reading_is_unavailable() -> None:
     # act
     result = checker.check(name=None)
 
-    # assert
+    # assert: seconds — 6 чтений по 0.25 с, последнее неудачное
     assert result == CheckResult(Check.UNAVAILABLE, confidence=None, seconds=1.5, frame=None)
 
 
@@ -285,7 +289,7 @@ def test_error_while_searching_for_a_person_is_unavailable() -> None:
     # arrange
     camera = FakeCamera(
         fps=4,
-        frames=[*WARMING_UP, make_shot(100), make_shot(100), make_shot(100), make_shot(100)],
+        frames=[*WARMING_UP, make_frame(100), make_frame(100), make_frame(100), make_frame(100)],
     )
     checker = CameraChecker(
         find=Mock(side_effect=cv2.error("bad model")),
@@ -303,8 +307,9 @@ def test_error_while_searching_for_a_person_is_unavailable() -> None:
 
 
 def test_second_check_waits_until_the_first_is_over() -> None:
-    # arrange: пока включается камера Front, из другого потока запрошена проверка камеры Side
-    frames = [*WARMING_UP, make_shot(100), make_shot(100), make_shot(100), make_shot(100)]
+    # arrange: пока включается камера Front, из другого потока запрошена проверка камеры Side;
+    # обе камеры изображает один объект, потому что часы clock у проверок общие
+    frames = [*WARMING_UP, make_frame(100), make_frame(100), make_frame(100), make_frame(100)]
     camera = FakeCamera(fps=4, frames=[*frames, *frames])
     side_checks: list[Future[CheckResult]] = []
     finished_too_early: set[Future[CheckResult]] = set()
@@ -337,8 +342,8 @@ def test_second_check_waits_until_the_first_is_over() -> None:
 
 def test_frame_with_the_person_is_returned_only_on_request() -> None:
     # arrange: человек только на втором из четырёх кадров
-    person_frame = make_shot(101)
-    frames = [*WARMING_UP, make_shot(100), person_frame, make_shot(102), make_shot(103)]
+    person_frame = make_frame(101)
+    frames = [*WARMING_UP, make_frame(100), person_frame, make_frame(102), make_frame(103)]
     camera = FakeCamera(fps=4, frames=[*frames, *frames])
     checker = CameraChecker(
         find=make_search(
@@ -370,7 +375,7 @@ def test_requested_frame_without_a_person_is_the_last_one(
     brightness: list[int], check: Check
 ) -> None:
     # arrange
-    frames = [make_shot(value) for value in brightness]
+    frames = [make_frame(value) for value in brightness]
     camera = FakeCamera(fps=4, frames=[*WARMING_UP, *frames])
     checker = CameraChecker(
         find=Mock(return_value=(False, 0.1)),
@@ -393,7 +398,7 @@ def test_camera_chosen_by_name_is_checked() -> None:
     in_use = Mock(return_value=False)
     camera = FakeCamera(
         fps=4,
-        frames=[*WARMING_UP, make_shot(100), make_shot(100), make_shot(100), make_shot(100)],
+        frames=[*WARMING_UP, make_frame(100), make_frame(100), make_frame(100), make_frame(100)],
     )
     open_capture = Mock(return_value=camera)
     checker = CameraChecker(
@@ -412,11 +417,18 @@ def test_camera_chosen_by_name_is_checked() -> None:
     assert open_capture.mock_calls == [call("/dev/video2")]
 
 
-def test_first_camera_is_checked_when_the_chosen_one_is_missing() -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(None, id="nothing_chosen"),
+        pytest.param("Unplugged", id="chosen_one_missing"),
+    ],
+)
+def test_first_camera_is_checked_when_there_is_no_chosen_one(name: str | None) -> None:
     # arrange
     camera = FakeCamera(
         fps=4,
-        frames=[*WARMING_UP, make_shot(100), make_shot(100), make_shot(100), make_shot(100)],
+        frames=[*WARMING_UP, make_frame(100), make_frame(100), make_frame(100), make_frame(100)],
     )
     open_capture = Mock(return_value=camera)
     checker = CameraChecker(
@@ -428,15 +440,16 @@ def test_first_camera_is_checked_when_the_chosen_one_is_missing() -> None:
     )
 
     # act
-    checker.check(name="Unplugged")
+    checker.check(name=name)
 
     # assert
     assert open_capture.mock_calls == [call("/dev/video0")]
 
 
 def test_only_nodes_that_give_frames_are_listed_in_numeric_order(tmp_path: Path) -> None:
-    # arrange: у камеры Front два узла; кадры снимаются только с узла, у которого index 0,
-    # остальные узлы камеры в список не входят
+    # arrange: tmp_path изображает /sys/class/video4linux. Узел — устройство /dev/videoN;
+    # у каждого там своя папка videoN с файлами name (имя камеры) и index (номер узла у камеры).
+    # У камеры Front два узла; кадры снимаются только с узла, у которого index 0
     nodes = {
         "video10": ("Side\n", "0\n"),
         "video2": ("Front\n", "0\n"),
@@ -448,7 +461,7 @@ def test_only_nodes_that_give_frames_are_listed_in_numeric_order(tmp_path: Path)
         (tmp_path / node / "index").write_text(index)
 
     # act
-    cameras = list_cameras(tmp_path)
+    cameras = list_cameras(sys_dir=tmp_path)
 
     # assert
     assert cameras == [Camera("Front", "/dev/video2"), Camera("Side", "/dev/video10")]
@@ -461,7 +474,7 @@ def test_camera_name_cut_in_the_middle_of_a_letter_does_not_break_the_list(tmp_p
     (tmp_path / "video0" / "name").write_bytes("Камера".encode()[:-1] + b"\n")
 
     # act
-    cameras = list_cameras(tmp_path)
+    cameras = list_cameras(sys_dir=tmp_path)
 
     # assert: на месте обрезанной буквы знак замены
     assert cameras == [Camera("Камер\ufffd", "/dev/video0")]
@@ -472,7 +485,7 @@ def test_computer_that_never_had_a_camera_has_empty_list(tmp_path: Path) -> None
     sys_dir = tmp_path / "video4linux"
 
     # act
-    cameras = list_cameras(sys_dir)
+    cameras = list_cameras(sys_dir=sys_dir)
 
     # assert
     assert cameras == []

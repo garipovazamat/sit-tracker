@@ -36,7 +36,8 @@ def test_device_opened_by_another_process_is_in_use(tmp_path: Path) -> None:
 
 
 def test_device_opened_only_by_this_program_is_not_in_use(tmp_path: Path) -> None:
-    # arrange: в /proc есть ссылка self на папку нашего же процесса;
+    # arrange: в /proc есть ссылка self на папку нашего же процесса: если принять её за другой
+    # процесс, программа сочтёт занятой камеру, которую держит сама;
     # другой процесс держит соседнюю камеру /dev/video1
     own_files = tmp_path / str(os.getpid()) / "fd"
     own_files.mkdir(parents=True)
@@ -134,6 +135,9 @@ def test_mic_is_free_while_only_sound_is_played() -> None:
     ],
 )
 def test_mic_counts_as_free_when_pw_dump_fails(run: Mock) -> None:
+    # «Свободен» — менее вредная ошибка: окно предупреждения может появиться во время звонка.
+    # При ответе «занят» неисправный pw-dump молча отключил бы эти окна насовсем.
+
     # act
     in_use = mic_in_use(run)
 

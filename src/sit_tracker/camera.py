@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 _SETTLE_S = 1
 """Сколько камера настраивает яркость после включения."""
-_SHOTS = 4
+_FRAMES = 4
 """Сколько кадров смотрит проверка."""
 _MIN_BRIGHTNESS = 12
 """Средняя яркость кадров из 255, ниже которой человека не разглядеть."""
@@ -117,37 +117,37 @@ class CameraChecker:
         device = next((c.device for c in cameras if c.name == name), cameras[0].device)
         if self._in_use(device):
             return Check.BUSY, None, None
-        shots = self._shoot(device)
-        if shots is None:
+        frames = self._take_frames(device)
+        if frames is None:
             # Камеру могли занять уже после первого вопроса.
             if self._in_use(device):
                 return Check.BUSY, None, None
             log.warning("Камера %s не даёт кадров", device)
             return Check.UNAVAILABLE, None, None
-        if np.mean(shots) < _MIN_BRIGHTNESS:
+        if np.mean(frames) < _MIN_BRIGHTNESS:
             log.warning("Кадры камеры %s слишком тёмные", device)
-            return Check.UNAVAILABLE, None, shots[-1]
+            return Check.UNAVAILABLE, None, frames[-1]
         best = 0.0
-        for shot in shots:
-            found, confidence = self._find(shot)
+        for frame in frames:
+            found, confidence = self._find(frame)
             if found:
-                return Check.PERSON, confidence, shot
+                return Check.PERSON, confidence, frame
             best = max(best, confidence)
-        return Check.EMPTY, best, shots[-1]
+        return Check.EMPTY, best, frames[-1]
 
-    def _shoot(self, device: str) -> list[MatLike] | None:
+    def _take_frames(self, device: str) -> list[MatLike] | None:
         """Снимает кадры после настройки яркости и выключает камеру; None — кадров нет."""
         capture = self._open_capture(device)
         try:
-            shots: list[MatLike] = []
+            frames: list[MatLike] = []
             settled = self._clock() + _SETTLE_S
-            while len(shots) < _SHOTS:
+            while len(frames) < _FRAMES:
                 settling = self._clock() < settled
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     return None
                 if not settling:
-                    shots.append(frame)
-            return shots
+                    frames.append(frame)
+            return frames
         finally:
             capture.release()

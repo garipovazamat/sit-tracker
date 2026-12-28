@@ -100,8 +100,9 @@ def test_failed_download_leaves_nothing(tmp_path: Path, opener: Mock) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
-def test_model_that_cannot_be_written_is_a_model_error(tmp_path: Path) -> None:
-    # arrange: на месте файла модели лежит папка
+def test_failure_to_save_the_model_raises_model_error(tmp_path: Path) -> None:
+    # arrange: на месте файла модели лежит папка, поэтому записать его нельзя, как при полном
+    # диске или без прав на папку; эта ошибка не зависит от того, кто запустил тест
     (tmp_path / "tiny.onnx").mkdir()
     model = Model(
         file="tiny.onnx",
