@@ -22,7 +22,7 @@ from sit_tracker.presence import Check
 from sit_tracker.settings import Mode, Settings
 from sit_tracker.system import Clock
 
-PERSON, EMPTY, UNAVAILABLE = Check.PERSON, Check.EMPTY, Check.UNAVAILABLE
+PERSON, EMPTY, BUSY, UNAVAILABLE = Check.PERSON, Check.EMPTY, Check.BUSY, Check.UNAVAILABLE
 
 type Answer = Callable[[CheckResult], None]
 
@@ -266,6 +266,294 @@ def test_reminder_waits_while_leaving_is_being_confirmed(journal: Journal) -> No
     # assert
     assert shown_while_confirming == []
     assert desk.view.shown == [Notification(30, sound=True)]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(Mode.SOFT, id="soft"),
+        pytest.param(Mode.ESCALATING, id="escalating"),
+        pytest.param(Mode.HARD, id="hard"),
+    ],
+)
+def test_first_reminder_is_not_given_in_empty_room(
+    journal: Journal, db_path: Path, mode: Mode
+) -> None:
+    # arrange: человек ушёл за минуту до предупреждения, а без предупреждения камера включилась
+    # бы только через 2 минуты без ввода, в 1860
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=3, mode=mode))
+    desk.type_until(1740)
+
+    # act
+    desk.be_still_until(1980, camera=EMPTY)
+
+    # assert: проверка пришлась на срок предупреждения, а дальше уход подтверждают обычные три,
+    # каждая через минуту: ждущее предупреждение их не учащает
+    assert desk.view.shown == []
+    assert desk.checks_requested == [1800, 1860, 1920, 1980]
+    assert read_periods(db_path) == [("sitting", 0, 1740, "left"), ("away", 1740, None, None)]
+
+
+def test_reminder_is_not_repeated_in_empty_room(journal: Journal, db_path: Path) -> None:
+    # arrange: предупреждение на 30-й минуте застало человека, через 5 секунд он ушёл; повторы
+    # каждую минуту наступают раньше, чем камера включилась бы сама, через 2 минуты без ввода
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30,
+            repeat_min=1,
+            camera_after_min=2,
+            confirm_min=1,
+            mode=Mode.SOFT,
+            sound_enabled=True,
+        ),
+    )
+    desk.type_until(1805)
+
+    # act
+    desk.be_still_until(1925, camera=EMPTY)
+
+    # assert
+    assert desk.view.shown == [Notification(30, sound=True)]
+    assert read_periods(db_path) == [("sitting", 0, 1805, "left"), ("away", 1805, None, None)]
+
+
+@pytest.mark.parametrize(
+    "camera",
+    [
+        pytest.param(PERSON, id="user_is_seen"),
+        pytest.param(BUSY, id="camera_is_busy"),
+        pytest.param(UNAVAILABLE, id="camera_fails"),
+    ],
+)
+def test_reminder_waits_for_camera_when_there_was_no_input_for_25_seconds(
+    journal: Journal, camera: Check
+) -> None:
+    # arrange
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+    )
+    desk.type_until(1775)
+    desk.poll_until(1800)
+    shown_before_answer = list(desk.view.shown)
+
+    # act
+    desk.now = 1802
+    desk.answer(camera)
+
+    # assert
+    assert shown_before_answer == []
+    assert desk.view.shown == [Notification(30, sound=True)]
+    assert desk.checks_requested == [1800]
+
+
+def test_reminder_waits_for_answer_to_check_started_before_it(journal: Journal) -> None:
+    # arrange: последний ввод в 1675, обычная проверка начата в 1795, предупреждение наступает
+    # в 1800
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+    )
+    desk.type_until(1675)
+    desk.poll_until(1800)
+    shown_before_answer = list(desk.view.shown)
+
+    # act
+    desk.now = 1802
+    desk.answer(PERSON)
+
+    # assert
+    assert shown_before_answer == []
+    assert desk.view.shown == [Notification(30, sound=True)]
+    assert desk.checks_requested == [1795]
+
+
+@pytest.mark.parametrize(
+    ("last_input", "camera", "checks"),
+    [
+        pytest.param(1780, EMPTY, [], id="input_20_seconds_ago"),
+        pytest.param(1670, PERSON, [1790], id="user_seen_10_seconds_ago"),
+        pytest.param(1670, UNAVAILABLE, [1790], id="camera_failed_10_seconds_ago"),
+    ],
+)
+def test_reminder_right_after_input_or_camera_answer_needs_no_check(
+    journal: Journal, last_input: float, camera: Check, checks: list[float]
+) -> None:
+    # arrange: без ввода камера включается через 2 минуты
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+    )
+    desk.type_until(last_input)
+
+    # act
+    desk.be_still_until(1800, camera=camera)
+
+    # assert
+    assert desk.view.shown == [Notification(30, sound=True)]
+    assert desk.checks_requested == checks
+
+
+@pytest.mark.parametrize(
+    "camera",
+    [
+        pytest.param(PERSON, id="user_is_seen_again"),
+        pytest.param(UNAVAILABLE, id="camera_fails"),
+    ],
+)
+def test_reminder_held_by_empty_answer_is_given_when_next_check_does_not_confirm_leaving(
+    journal: Journal, camera: Check
+) -> None:
+    # arrange: в 1800 камера никого не увидела, следующая проверка через 1 мин / 3 = 20 с
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.SOFT, sound_enabled=True
+        ),
+    )
+    desk.type_until(1775)
+    desk.be_still_until(1815, camera=EMPTY)
+    shown_while_confirming = list(desk.view.shown)
+
+    # act
+    desk.be_still_until(1820, camera=camera)
+
+    # assert
+    assert shown_while_confirming == []
+    assert desk.view.shown == [Notification(30, sound=True)]
+
+
+def test_hung_camera_delays_only_first_reminder_and_only_by_15_seconds(journal: Journal) -> None:
+    # arrange: проверка начата в 1800, когда наступило предупреждение, и не отвечает
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30, repeat_min=5, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True
+        ),
+    )
+    desk.type_until(1775)
+    desk.poll_until(1810)
+    shown_before_timeout = list(desk.view.shown)
+
+    # act: повтор наступает через 5 минут после первого предупреждения, в 2115
+    desk.poll_until(1815)
+    shown_after_timeout = list(desk.view.shown)
+    desk.poll_until(2115)
+
+    # assert
+    assert shown_before_timeout == []
+    assert shown_after_timeout == [Notification(30, sound=True)]
+    assert desk.view.shown == [Notification(30, sound=True), Notification(35, sound=True)]
+
+
+def test_input_gives_waiting_reminder_without_camera_answer(journal: Journal) -> None:
+    # arrange: предупреждение ждёт ответа на проверку, начатую в 1800
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+    )
+    desk.type_until(1775)
+    desk.poll_until(1800)
+    shown_before_input = list(desk.view.shown)
+
+    # act
+    desk.last_input = 1803
+    desk.poll_until(1805)
+
+    # assert
+    assert shown_before_input == []
+    assert desk.view.shown == [Notification(30, sound=True)]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(lambda controller: controller.pause(minutes=30), id="pause"),
+        pytest.param(
+            lambda controller: controller.apply_settings(
+                Settings(limit_min=45, camera_after_min=2)
+            ),
+            id="raised_limit",
+        ),
+    ],
+)
+def test_waiting_reminder_cancelled_by_user_is_not_given_after_camera_answer(
+    journal: Journal, command: Callable[[Controller], None]
+) -> None:
+    # arrange: предупреждение ждёт ответа на проверку, начатую в 1800
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2))
+    desk.type_until(1775)
+    desk.poll_until(1800)
+
+    # act: команда из меню — тоже ввод
+    desk.now = desk.last_input = 1801
+    command(desk.controller)
+    desk.now = 1802
+    desk.answer(PERSON)
+
+    # assert
+    assert desk.view.shown == []
+
+
+def test_reminder_is_given_once_and_at_once_when_check_fails_without_starting(
+    journal: Journal,
+) -> None:
+    # arrange: модели распознавания не скачаны, проверять нечем, и программа отвечает
+    # «недоступна» прямо из start_check, не начиная проверку
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+    )
+    desk.start_check = lambda done: done(CheckResult(UNAVAILABLE, confidence=None, seconds=0.0))
+    desk.type_until(1775)
+
+    # act
+    desk.poll_until(1800)
+
+    # assert
+    assert desk.checks_requested == [1800]
+    assert desk.view.shown == [Notification(30, sound=True)]
+
+
+def test_old_camera_failure_does_not_let_reminder_into_empty_room(journal: Journal) -> None:
+    # arrange: на 12-й минуте камера не ответила, потом человек печатал и в 1740 ушёл
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1))
+    desk.type_until(600)
+    desk.be_still_until(720, camera=UNAVAILABLE)
+    desk.type_until(1740)
+
+    # act
+    desk.be_still_until(1860, camera=EMPTY)
+
+    # assert
+    assert desk.view.shown == []
+    assert desk.checks_requested == [720, 1800, 1820, 1840, 1860]
+    assert desk.view.status.state is AWAY
+
+
+def test_checks_for_reminders_do_not_bring_regular_checks_closer(journal: Journal) -> None:
+    # arrange: человек читает с 1740; обычные проверки, раз в минуту, начнутся через 10 минут
+    # без ввода, в 2340
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30,
+            repeat_min=5,
+            camera_after_min=10,
+            camera_every_min=1,
+            mode=Mode.SOFT,
+            sound_enabled=True,
+        ),
+    )
+    desk.type_until(1740)
+
+    # act
+    desk.be_still_until(2340, camera=PERSON)
+
+    # assert: до 2340 камера включалась только к предупреждениям
+    assert desk.view.shown == [Notification(30, sound=True), Notification(35, sound=True)]
+    assert desk.checks_requested == [1800, 2100, 2340]
 
 
 @pytest.mark.parametrize(
