@@ -182,6 +182,7 @@ class _PeriodTable(QTableWidget):
     def clear_rows(self) -> None:
         self.setRowCount(0)
         self._keys = []
+        self._update_scroll_bar()
 
     def show_rows(self, rows: dict[float, list[str]]) -> None:
         """Заменяет строки на rows; строка с тем же ключом остаётся выделенной и на своём месте."""
@@ -201,7 +202,10 @@ class _PeriodTable(QTableWidget):
                 if item is None or item.text() != text:
                     self.setItem(row, column, QTableWidgetItem(text))
         self.resizeColumnsToContents()
+        self._update_scroll_bar()
         if top_key in self._keys:
-            # Без этого полоса прокрутки ещё не знает о новых строках.
-            self.doItemsLayout()
             self.verticalScrollBar().setValue(self._keys.index(top_key))
+
+    def _update_scroll_bar(self) -> None:
+        # Сама Qt сделает это позже, а до тех пор полоса прокрутки помнит прежнее число строк.
+        self.doItemsLayout()
