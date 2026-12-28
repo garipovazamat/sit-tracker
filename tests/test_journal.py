@@ -3,6 +3,7 @@
 Записанное читает отдельное подключение, пока журнал открыт.
 """
 
+import re
 import shutil
 import sqlite3
 from collections.abc import Iterator
@@ -48,24 +49,6 @@ def moscow(day: int, hour: int, minute: int = 0) -> float:
     return datetime(2026, 12, day, hour, minute, tzinfo=MOSCOW).timestamp()
 
 
-def test_periods_form_a_chain_and_closed_one_keeps_reason(journal: Journal, db_path: Path) -> None:
-    # arrange
-    journal.start(0, limit_s=1800)
-
-    # act
-    journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
-    journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=1800)
-
-    # assert
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [
-        ("sitting", 0, 600, "left"),
-        ("away", 600, 900, "returned"),
-        ("sitting", 900, None, None),
-    ]
-
-
 def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) -> None:
     # arrange
     journal.start(0, limit_s=1800)
@@ -79,7 +62,9 @@ def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) 
     ]
 
 
-def test_false_return_leaves_one_unbroken_absence(journal: Journal, db_path: Path) -> None:
+def test_leaving_at_moment_of_return_continues_previous_absence(
+    journal: Journal, db_path: Path
+) -> None:
     # arrange: в 10:15 камера ошибочно увидела вернувшегося человека
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 10), Reason.LEFT, AWAY), limit_s=1800)
@@ -100,8 +85,11 @@ def test_false_return_leaves_one_unbroken_absence(journal: Journal, db_path: Pat
     )
 
 
-def test_crash_soon_after_false_return_keeps_whole_absence(journal: Journal, db_path: Path) -> None:
-    # arrange: в 900 камера ошибочно увидела вернувшегося, и до следующего alive программу убили
+def test_crash_ends_period_at_last_state_change_when_no_alive_followed_it(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange: в 900 камера ошибочно увидела вернувшегося человека, и отсутствие продолжилось;
+    # до следующего alive программу убили, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.alive(840)
@@ -114,7 +102,7 @@ def test_crash_soon_after_false_return_keeps_whole_absence(journal: Journal, db_
             db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
         )
 
-    # assert: конец 900, а не 840 — до 900 отсутствие уже было записано
+    # assert: последняя смена состояния в 900 позже последнего alive в 840
     assert periods == [("sitting", 0, 600, "left"), ("away", 600, 900, "crash")]
 
 
@@ -140,7 +128,7 @@ def test_zero_length_sitting_between_pause_and_absence_is_dropped(
 
 
 def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: Path) -> None:
-    # arrange: программу убили во время отсутствия
+    # arrange: программу убили во время отсутствия, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.alive(3000)
@@ -161,11 +149,13 @@ def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: P
     ]
 
 
-def test_after_crash_period_ends_at_last_alive_call(journal: Journal, db_path: Path) -> None:
+def test_crash_ends_only_open_period_at_last_alive_and_keeps_every_limit(
+    journal: Journal, db_path: Path
+) -> None:
     # arrange: программу убили после второго alive, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
-    journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=1800)
+    journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=2700)
     journal.alive(1200)
     journal.alive(1440)
 
@@ -180,8 +170,8 @@ def test_after_crash_period_ends_at_last_alive_call(journal: Journal, db_path: P
     # assert
     assert periods == [
         ("sitting", 0, 600, "left", 1800),
-        ("away", 600, 900, "returned", 1800),
-        ("sitting", 900, 1440, "crash", 1800),
+        ("away", 600, 900, "returned", 2700),
+        ("sitting", 900, 1440, "crash", 2700),
         ("sitting", 5000, None, None, 600),
     ]
 
@@ -189,7 +179,7 @@ def test_after_crash_period_ends_at_last_alive_call(journal: Journal, db_path: P
 def test_absence_without_alive_before_crash_is_dropped_and_not_counted_as_standing_up(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: программу убили сразу после записи ухода, до первого alive
+    # arrange: программу убили сразу после записи ухода, поэтому её журнал остался незакрытым
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 10), Reason.LEFT, AWAY), limit_s=1800)
 
@@ -276,9 +266,7 @@ def test_open_sitting_through_midnight_counts_until_midnight_and_then_until_now(
     }
 
 
-def test_day_totals_count_only_sitting_time_and_only_absences_as_standing_up(
-    journal: Journal,
-) -> None:
+def test_pause_is_neither_sitting_nor_standing_up(journal: Journal) -> None:
     # arrange: сидел 30 + 10 + 20 минут, между ними пауза и отсутствие, в конце второе отсутствие
     journal.start(moscow(26, 10, 0), limit_s=1800)
     journal.apply(Transition(moscow(26, 10, 30), Reason.PAUSE, PAUSED), limit_s=1800)
@@ -316,17 +304,18 @@ def test_database_of_newer_version_is_refused_and_left_untouched(
     tmp_path: Path, db_path: Path
 ) -> None:
     # arrange: программу новой версии убили, и её последние записи остались в файле -wal
-    wal_path = tmp_path / "journal.db-wal"
-    with closing(sqlite3.connect(tmp_path / "newer.db")) as newer:
+    newer_path = tmp_path / "newer.db"
+    wal_path = Path(f"{db_path}-wal")
+    with closing(sqlite3.connect(newer_path)) as newer:
         newer.execute("PRAGMA journal_mode = WAL")
         newer.execute("PRAGMA user_version = 99")
         newer.execute("CREATE TABLE future (x)")
-        shutil.copy(tmp_path / "newer.db", db_path)
-        shutil.copy(tmp_path / "newer.db-wal", wal_path)
+        shutil.copy(newer_path, db_path)
+        shutil.copy(f"{newer_path}-wal", wal_path)
     before = {path.name: path.read_bytes() for path in (db_path, wal_path)}
 
     # act
-    with pytest.raises(SchemaTooNewError, match=r"journal\.db.*новой версией.*99"):
+    with pytest.raises(SchemaTooNewError, match=f"{re.escape(str(db_path))}.*новой версией.*99"):
         Journal(db_path)
 
     # assert
@@ -390,16 +379,16 @@ def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     ) == [("2026-12-25", 1, 2, 3, 1000), ("2026-12-26", 7, 0, 10, 2060)]
 
 
-def test_last_asked_is_none_before_first_evening_question(journal: Journal) -> None:
-    # act: вечерний вопрос — о самочувствии, его задают раз в день
+def test_last_asked_is_none_before_first_evening_wellbeing_question(journal: Journal) -> None:
+    # act
     last_asked = journal.last_asked()
 
     # assert
     assert last_asked is None
 
 
-def test_day_of_last_evening_question_survives_restart(db_path: Path) -> None:
-    # arrange: вечерний вопрос о самочувствии задавали 25-го и 26-го
+def test_day_of_last_evening_wellbeing_question_survives_restart(db_path: Path) -> None:
+    # arrange
     with closing(Journal(db_path)) as journal:
         journal.mark_asked(date(2026, 12, 25))
         journal.mark_asked(date(2026, 12, 26))
