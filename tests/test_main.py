@@ -72,6 +72,7 @@ class Desktop:
         # Открыт и на запись, иначе открытие ждало бы первого уведомления.
         self._shown = os.open(folder / "shown", os.O_RDWR)
         self._install_notify_send("")
+        self._errors = folder / "errors"
         self._started: list[subprocess.Popen[bytes]] = []
 
     def keep_notifications_waiting(self) -> None:
@@ -88,9 +89,13 @@ class Desktop:
         program.chmod(0o755)
 
     def start(self, *command: str | Path) -> subprocess.Popen[bytes]:
-        process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, env=os.environ | {"PATH": str(self._folder)}
-        )
+        with self._errors.open("ab") as errors:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stderr=errors,
+                env=os.environ | {"PATH": str(self._folder)},
+            )
         self._started.append(process)
         return process
 
@@ -100,10 +105,16 @@ class Desktop:
         assert ready, "уведомления нет"
         return os.read(self._shown, 65536).decode()
 
+    @property
+    def errors(self) -> str:
+        """Всё, что запущенные программы напечатали в stderr."""
+        return self._errors.read_text(encoding="utf-8")
+
     def close(self) -> None:
         for process in self._started:
             process.kill()
             process.communicate()
+        sys.stderr.write(self.errors)  # видно, если тест упал
         os.close(self._shown)
 
 
@@ -131,6 +142,7 @@ def test_program_without_models_works_until_signal_and_ends_period(
     # assert
     assert "uv run sit-tracker setup" in notification
     assert code == 0
+    assert "Traceback" not in desktop.errors
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
         ("sitting", "quit")
     ]

@@ -443,6 +443,26 @@ def test_exit_ends_period_and_leaves_open_reminder_without_reaction(
     assert read(desk.db, "SELECT level, reaction FROM reminders") == [("fullscreen", "none")]
 
 
+def test_program_goes_on_after_its_last_window_is_closed(
+    open_desk: OpenDesk, qapp: QApplication
+) -> None:
+    # arrange: если Qt не попросить, она выходит из программы вместе с последним окном
+    qapp.setQuitOnLastWindowClosed(True)
+    desk = open_desk(Settings())
+    desk.choose("Настройки…")
+    exit_by_test = QTimer(singleShot=True, interval=100)
+    exit_by_test.timeout.connect(partial(qapp.exit, 7))
+
+    # act
+    QTimer.singleShot(0, find_window(SettingsWindow).close)
+    exit_by_test.start()
+    code = qapp.exec()
+    exit_by_test.stop()
+
+    # assert: программа доработала до выхода, который попросил тест
+    assert code == 7
+
+
 def test_open_settings_window_is_raised_instead_of_opening_second_one(open_desk: OpenDesk) -> None:
     # arrange: окно настроек заслонено другим окном
     desk = open_desk(Settings())

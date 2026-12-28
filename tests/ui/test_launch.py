@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtWidgets import QApplication
 
 from common import read
@@ -61,6 +61,7 @@ def test_damaged_journal_is_reported_and_left_as_is(qapp: QApplication) -> None:
     # assert
     assert code == 1
     assert f"Журнал {db} испорчен" in message
+    assert "sqlite3.DatabaseError" in (data_dir() / "sit-tracker.log").read_text(encoding="utf-8")
     assert db.read_bytes() == b"not a database, but the only copy of it" * 100
 
 
@@ -96,6 +97,21 @@ def test_journal_locked_by_other_program_is_not_called_damaged(qapp: QApplicatio
     assert f"Журнал {db} не открылся" in message
     assert "испорчен" not in message
     assert read(db, "SELECT started_at, ended_at FROM periods") == [(1000, None)]
+
+
+def test_program_does_not_start_when_lock_cannot_be_created(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: замок не занят другой копией, а не создан, например, на полном диске
+    monkeypatch.setattr(QLockFile, "tryLock", lambda *_: False)
+
+    # act
+    code, message = launch_and_leave(qapp)
+
+    # assert
+    assert code == 1
+    assert "sit-tracker.lock" in message
+    assert not (data_dir() / "journal.db").exists()
 
 
 def test_error_in_qt_handler_is_logged_and_next_events_are_handled(

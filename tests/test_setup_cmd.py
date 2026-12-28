@@ -96,8 +96,8 @@ def test_setup_downloads_only_models_that_are_missing_or_damaged(server: Mock) -
 def test_shortcut_starts_program_from_environment_where_setup_was_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # arrange: в пути есть пробел и знак процента, у которого в ярлыке особый смысл
-    monkeypatch.setattr(sys, "executable", "/home/user/мои 100% программы/.venv/bin/python")
+    # arrange: в пути есть пробел и знак доллара, у которого в ярлыке особый смысл
+    monkeypatch.setattr(sys, "executable", "/home/user/мои $программы/.venv/bin/python")
 
     # act: повторная установка заменяет ярлык
     codes = [main(["setup"]), main(["setup"])]
@@ -106,7 +106,7 @@ def test_shortcut_starts_program_from_environment_where_setup_was_run(
     assert codes == [0, 0]
     lines = shortcut().read_text(encoding="utf-8").splitlines()
     assert "Name=Учёт сидения" in lines
-    assert 'Exec="/home/user/мои 100%% программы/.venv/bin/sit-tracker"' in lines
+    assert r'Exec="/home/user/мои \\$программы/.venv/bin/sit-tracker"' in lines
 
 
 @pytest.mark.usefixtures("load_library")
