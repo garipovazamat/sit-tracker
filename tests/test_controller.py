@@ -132,6 +132,11 @@ class Desk:
         return self.in_call
 
 
+def read_periods(path: Path) -> list[tuple[Any, ...]]:
+    """Периоды журнала по порядку: вид, начало, конец, чем закончился."""
+    return read(path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id")
+
+
 @contextmanager
 def periods_table_hidden(path: Path) -> Iterator[None]:
     """Сбой журнала: чтение и запись периодов дают sqlite3.OperationalError."""
@@ -198,9 +203,7 @@ def test_window_closes_and_reminder_is_marked_stood_when_user_leaves(
     assert desk.view.window_is_open is False
     assert desk.checks_started == [1820, 1840, 1860, 1880]
     assert read(db_path, "SELECT reaction FROM reminders") == [("stood",)]
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 1800, "left"), ("away", 1800, None, None)]
+    assert read_periods(db_path) == [("sitting", 0, 1800, "left"), ("away", 1800, None, None)]
 
 
 def test_snoozed_reminder_stays_snoozed_when_user_leaves(journal: Journal, db_path: Path) -> None:
@@ -328,9 +331,7 @@ def test_hung_camera_is_fault_and_absence_after_15_minutes_without_second_check(
     assert read(db_path, "SELECT at, result, confidence, seconds FROM camera_checks") == [
         (720, "unavailable", None, 15)
     ]
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
+    assert read_periods(db_path) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
 
 
 def test_hung_camera_is_fault_even_when_user_types_again(journal: Journal, db_path: Path) -> None:
@@ -346,9 +347,7 @@ def test_hung_camera_is_fault_even_when_user_types_again(journal: Journal, db_pa
 
     # assert
     assert fault_while_typing is True
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 735, "camera_fault"), ("away", 735, None, None)]
+    assert read_periods(db_path) == [("sitting", 0, 735, "camera_fault"), ("away", 735, None, None)]
 
 
 def test_late_answer_of_hung_camera_is_not_presence_but_allows_next_check(
@@ -366,9 +365,7 @@ def test_late_answer_of_hung_camera_is_not_presence_but_allows_next_check(
 
     # assert: 15 минут отсчитаны от последнего ввода в 600, а не от опоздавшего ответа
     assert desk.checks_started == [720, 915]
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
+    assert read_periods(db_path) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
 
 
 def test_check_answered_immediately_does_not_block_next_check(journal: Journal) -> None:
@@ -396,9 +393,7 @@ def test_sleep_during_camera_check_is_not_sitting(journal: Journal, db_path: Pat
     desk.be_still_without_camera_answer_until(720 + 3605)
 
     # assert
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 600, "sleep"), ("away", 600, None, None)]
+    assert read_periods(db_path) == [("sitting", 0, 600, "sleep"), ("away", 600, None, None)]
 
 
 def test_check_interrupted_by_sleep_is_not_hung(journal: Journal, db_path: Path) -> None:
@@ -446,9 +441,7 @@ def test_command_given_right_after_sleep_does_not_count_sleep_as_sitting(
     command(desk.controller)
 
     # assert
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 600, "sleep"), *periods_after_sitting]
+    assert read_periods(db_path) == [("sitting", 0, 600, "sleep"), *periods_after_sitting]
 
 
 def test_idle_time_unknown_for_minute_is_fault_until_known_again(journal: Journal) -> None:
@@ -561,9 +554,7 @@ def test_pause_closes_window_and_sitting_starts_from_zero_when_it_expires(
     assert open_after_pause is False
     assert (paused.state, paused.paused_until) == (PAUSED, 3600)
     assert desk.view.shown == [Window(30, fullscreen=True), Window(30, fullscreen=True)]
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [
+    assert read_periods(db_path) == [
         ("sitting", 0, 1800, "pause"),
         ("paused", 1800, 3600, "resume"),
         ("sitting", 3600, None, None),
@@ -585,9 +576,7 @@ def test_leaving_after_manual_resume_does_not_mark_reminder_given_before_pause(
     desk.be_still_until(2110, camera=EMPTY)
 
     # assert
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [
+    assert read_periods(db_path) == [
         ("sitting", 0, 1800, "pause"),
         ("paused", 1800, 1900, "resume"),
         ("sitting", 1900, 1930, "left"),
@@ -606,9 +595,7 @@ def test_quit_closes_window_and_ends_period(journal: Journal, db_path: Path) -> 
 
     # assert
     assert desk.view.window_is_open is False
-    assert read(db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods") == [
-        ("sitting", 0, 1800, "quit")
-    ]
+    assert read_periods(db_path) == [("sitting", 0, 1800, "quit")]
 
 
 def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) -> None:
@@ -714,7 +701,7 @@ def test_crash_while_sitting_leaves_only_confirmed_time(journal: Journal, db_pat
 
     # act: программу убили, следующий запуск открывает журнал
     with closing(Journal(db_path)):
-        periods = read(db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods")
+        periods = read_periods(db_path)
 
     # assert
     assert periods == [("sitting", 0, 600, "crash")]
@@ -728,9 +715,7 @@ def test_crash_while_away_keeps_absence_until_last_minute(journal: Journal, db_p
 
     # act: программу убили, следующий запуск открывает журнал
     with closing(Journal(db_path)):
-        periods = read(
-            db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-        )
+        periods = read_periods(db_path)
 
     # assert: момент работы программы записывается раз в минуту, последний раз в 960
     assert periods == [("sitting", 0, 600, "left"), ("away", 600, 960, "crash")]
@@ -843,6 +828,4 @@ def test_quit_writes_everything_missed_during_journal_failure(
     desk.controller.quit()
 
     # assert
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
-    ) == [("sitting", 0, 600, "left"), ("away", 600, 1000, "quit")]
+    assert read_periods(db_path) == [("sitting", 0, 600, "left"), ("away", 600, 1000, "quit")]

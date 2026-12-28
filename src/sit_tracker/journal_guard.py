@@ -32,7 +32,7 @@ class JournalGuard:
         return self._write_failed or self._read_failed
 
     def write[**P](self, record: Callable[P, object], *args: P.args, **kwargs: P.kwargs) -> None:
-        """Выполняет запись record сейчас или, если журнал недоступен, при одном из retry."""
+        """Выполняет запись record сейчас, а если журнал недоступен — в retry."""
         self._unwritten.append(partial(record, *args, **kwargs))
         if not self._write_failed:
             self.retry()

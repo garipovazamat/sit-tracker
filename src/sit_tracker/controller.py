@@ -81,10 +81,21 @@ class _RunningCheck:
 
 
 class _Reminder:
-    """Последнее предупреждение текущего сидения, пока на него нет реакции."""
+    """Запись о предупреждении в журнале.
 
-    id: int
-    """Номер в журнале; появляется, когда предупреждение записано."""
+    Номер записи известен только после write, а при сбое журнала write откладывается.
+    """
+
+    _id: int
+
+    def __init__(self, journal: Journal) -> None:
+        self._journal = journal
+
+    def write(self, at: float, sat_s: float, limit_s: float, mode: Mode, level: Level) -> None:
+        self._id = self._journal.add_reminder(at, sat_s, limit_s, mode, level)
+
+    def write_reaction(self, reaction: str) -> None:
+        self._journal.set_reaction(self._id, reaction)
 
 
 class Controller:
@@ -127,6 +138,7 @@ class Controller:
         self._tracker = PresenceTracker(settings, now)
         self._policy = ReminderPolicy(settings)
         self._reminder: _Reminder | None = None
+        """Последнее предупреждение текущего сидения, пока на него нет реакции."""
         self._check: _RunningCheck | None = None
         self._idle_unknown_since: float | None = None
         self._alive_at = now
@@ -159,13 +171,13 @@ class Controller:
         """Прекращает следить на minutes минут; None — до resume."""
         now = self._observe()
         until = None if minutes is None else now + minutes * 60
-        self._take(self._tracker.pause(now, until))
+        self._change_state(self._tracker.pause(now, until))
         self._refresh_view(now)
 
     def resume(self) -> None:
         """Заканчивает паузу."""
         now = self._observe()
-        self._take(self._tracker.resume(now))
+        self._change_state(self._tracker.resume(now))
         self._refresh_view(now)
 
     def apply_settings(self, s: Settings) -> None:
@@ -188,7 +200,7 @@ class Controller:
     def quit(self) -> None:
         """Заканчивает текущий период перед выходом из программы."""
         now = self._observe()
-        self._take(self._tracker.stop(now))
+        self._change_state(self._tracker.stop(now))
         self._guard.retry()
         if self._guard.behind:
             log.error("Журнал недоступен до самого выхода, последние записи потеряны")
@@ -210,10 +222,10 @@ class Controller:
         elif self._idle_unknown_since is None:
             log.warning("Время без ввода неизвестно")
             self._idle_unknown_since = now
-        self._take(self._tracker.tick(now, idle))
+        self._change_state(self._tracker.tick(now, idle))
         return now
 
-    def _take(self, transitions: list[Transition]) -> None:
+    def _change_state(self, transitions: list[Transition]) -> None:
         """Записывает смены состояния; вместе с сидением кончаются и его предупреждения."""
         for transition in transitions:
             self._guard.write(self._journal.apply, transition, self._limit_s)
@@ -230,23 +242,37 @@ class Controller:
             check.polls += 1
             if check.polls == _HUNG_AFTER_POLLS:
                 log.warning("Камера не отвечает")
-                self._record_check(check, Check.UNAVAILABLE, None, now - check.started_at)
+                self._guard.write(
+                    self._journal.add_check,
+                    check.started_at,
+                    Check.UNAVAILABLE,
+                    confidence=None,
+                    seconds=now - check.started_at,
+                )
         if not self._tracker.wants_camera(now):
             return
         if check is None:
             self._check = _RunningCheck(now)
             self._start_check(partial(self._take_answer, self._check))
         elif check.hung:
-            self._take(self._tracker.camera_result(now, Check.UNAVAILABLE, requested_at=now))
+            self._change_state(
+                self._tracker.camera_result(now, Check.UNAVAILABLE, requested_at=now)
+            )
 
     def _take_answer(self, check: _RunningCheck, result: CheckResult) -> None:
         """Учитывает ответ проверки камерой; ответ зависшей проверки только освобождает камеру."""
         self._check = None
         if check.hung:
             return
-        self._record_check(check, result.check, result.confidence, result.seconds)
+        self._guard.write(
+            self._journal.add_check,
+            check.started_at,
+            result.check,
+            result.confidence,
+            result.seconds,
+        )
         now = self._observe()
-        self._take(self._tracker.camera_result(now, result.check, check.started_at))
+        self._change_state(self._tracker.camera_result(now, result.check, check.started_at))
         self._refresh_view(now)
 
     def _refresh_view(self, now: float) -> None:
@@ -265,10 +291,9 @@ class Controller:
             return
         if level is not Level.NOTIFY and self._in_call():
             level = Level.NOTIFY
-        self._reminder = _Reminder()
+        self._reminder = _Reminder(self._journal)
         self._guard.write(
-            self._write_reminder,
-            self._reminder,
+            self._reminder.write,
             at=now,
             sat_s=sat_s,
             limit_s=self._limit_s,
@@ -285,14 +310,14 @@ class Controller:
 
     def _ask_evening(self, now: float, present: bool) -> None:
         """Задаёт вечерний вопрос, если пора."""
-        local = datetime.fromtimestamp(now, self._tz)
+        local = self._local_time(now)
         if evening_due(self.settings, local, present, self._last_asked):
             self._last_asked = local.date()
             self._guard.write(self._journal.mark_asked, self._last_asked)
             self._view.ask_wellbeing()
 
     def _show_status(self, now: float) -> None:
-        today = datetime.fromtimestamp(now, self._tz).date()
+        today = self._local_time(now).date()
         self._totals = self._guard.read(
             self._totals, self._journal.day_totals, today, self._tz, now
         )
@@ -331,21 +356,11 @@ class Controller:
         sitting = self._tracker.state is State.SITTING
         self._guard.write(self._journal.alive, self._tracker.last_confirmed if sitting else now)
 
-    def _record_check(
-        self, check: _RunningCheck, result: Check, confidence: float | None, seconds: float
-    ) -> None:
-        self._guard.write(self._journal.add_check, check.started_at, result, confidence, seconds)
-
     def _record_reaction(self, reaction: str) -> None:
         """Записывает реакцию на последнее предупреждение, если её ещё не было."""
         if self._reminder is not None:
-            self._guard.write(self._write_reaction, self._reminder, reaction)
+            self._guard.write(self._reminder.write_reaction, reaction)
             self._reminder = None
 
-    def _write_reminder(
-        self, reminder: _Reminder, at: float, sat_s: float, limit_s: float, mode: Mode, level: Level
-    ) -> None:
-        reminder.id = self._journal.add_reminder(at, sat_s, limit_s, mode, level)
-
-    def _write_reaction(self, reminder: _Reminder, reaction: str) -> None:
-        self._journal.set_reaction(reminder.id, reaction)
+    def _local_time(self, now: float) -> datetime:
+        return datetime.fromtimestamp(now, self._tz)
