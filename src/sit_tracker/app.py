@@ -5,6 +5,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QFileDialog
 
 from sit_tracker.background_check import BackgroundCheck
 from sit_tracker.camera import Camera, list_cameras
@@ -22,6 +23,11 @@ def is_in_call(
     mic_in_use: Callable[[], bool] = mic_in_use,
 ) -> bool:
     """Занята ли любая камера компьютера или микрофон другой программой."""
+    raise NotImplementedError
+
+
+def create_folder_dialog() -> QFileDialog:
+    """Окно выбора папки для выгрузки; выбранную папку сообщает его сигнал fileSelected."""
     raise NotImplementedError
 
 
@@ -44,6 +50,7 @@ class App(QObject):
         idle: Callable[[], float | None] = idle_seconds,
         in_call: Callable[[], bool] = is_in_call,
         cameras: Callable[[], list[Camera]] = list_cameras,
+        create_folder_dialog: Callable[[], QFileDialog] = create_folder_dialog,
     ) -> None:
         """Начинает период сидения; на экране ничего нет до start.
 

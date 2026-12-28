@@ -1,6 +1,6 @@
 """Программа в сборе: настоящие контроллер, окна, журнал и файл настроек.
 
-Поддельные — ход времени, ввод, камера и уведомления.
+Поддельные — ход времени, ввод, камера, уведомления и окно выбора папки.
 """
 
 import queue
@@ -14,13 +14,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QImage
-from PySide6.QtWidgets import (
-    QApplication,
-    QDialogButtonBox,
-    QFileDialog,
-    QLabel,
-    QWidget,
-)
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget
 
 from common import MOSCOW, moscow, read
 from sit_tracker.app import App, is_in_call
@@ -96,6 +90,12 @@ class FakeCamera:
         return self._started.get(timeout=5)
 
 
+class FakeFolderDialog(QDialog):
+    """Окно, в котором папку выбирает тест: папок пользователя оно не читает."""
+
+    fileSelected = Signal(str)  # noqa: N815 — имя, как у QFileDialog
+
+
 class Desk:
     """Рабочее место, на котором запущена программа; опрашивает её тест, а не таймер."""
 
@@ -126,6 +126,7 @@ class Desk:
             "idle": lambda: self.now - self._last_input,
             "in_call": lambda: False,
             "cameras": lambda: self.cameras,
+            "create_folder_dialog": FakeFolderDialog,
         }
         self.app = App(**(parameters | replaced))
         self.app.start()
@@ -442,18 +443,20 @@ def test_exit_ends_period_and_leaves_open_reminder_without_reaction(
 
 
 def test_open_settings_window_is_raised_instead_of_opening_second_one(open_desk: OpenDesk) -> None:
-    # arrange: окно настроек заслоняет окно выбора папки
+    # arrange: окно настроек заслонено другим окном
     desk = open_desk(Settings())
     desk.choose("Настройки…")
     window = find_window(SettingsWindow)
-    desk.choose("Выгрузить в CSV…")
-    covered_by = QApplication.activeWindow()
+    other_window = QWidget()
+    other_window.show()
+    other_window.activateWindow()
+    active_before = QApplication.activeWindow()
 
     # act
     desk.choose("Настройки…")
 
     # assert
-    assert covered_by is find_window(QFileDialog)
+    assert active_before is other_window
     assert QApplication.activeWindow() is window
     assert count_windows(SettingsWindow) == 1
 
@@ -476,13 +479,6 @@ def test_camera_list_is_fresh_each_time_settings_open(open_desk: OpenDesk) -> No
     ]
 
 
-def choose_folder(folder: Path) -> None:
-    """Выбирает папку в открытом окне выгрузки."""
-    dialog = find_window(QFileDialog)
-    dialog.setDirectory(str(folder))
-    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Open).click()
-
-
 def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Path) -> None:
     # arrange
     desk = open_desk(Settings(), start=moscow(28, 12))
@@ -493,7 +489,7 @@ def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Pat
 
     # act
     desk.choose("Выгрузить в CSV…")
-    choose_folder(folder)
+    find_window(FakeFolderDialog).fileSelected.emit(str(folder))
 
     # assert: текст уведомления GNOME читает как разметку
     [notification] = desk.notifier.sent
@@ -513,7 +509,7 @@ def test_failed_export_is_reported(open_desk: OpenDesk, tmp_path: Path) -> None:
 
     # act
     desk.choose("Выгрузить в CSV…")
-    choose_folder(folder)
+    find_window(FakeFolderDialog).fileSelected.emit(str(folder))
 
     # assert
     [notification] = desk.notifier.sent
