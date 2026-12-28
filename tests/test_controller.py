@@ -768,6 +768,26 @@ def test_evening_question_stays_unanswered_until_end_of_local_day(journal: Journ
     assert (before_midnight, at_midnight) == (True, False)
 
 
+def test_question_disabled_in_settings_is_not_unanswered_until_enabled_again(
+    journal: Journal,
+) -> None:
+    # arrange
+    desk = Desk(
+        journal, Settings(evening_enabled=True, evening_time="18:30"), start=moscow(26, 18, 25)
+    )
+    desk.type_until(moscow(26, 18, 35))
+    asked = desk.view.status.wellbeing_unanswered
+
+    # act
+    desk.controller.apply_settings(Settings(evening_enabled=False, evening_time="18:30"))
+    disabled = desk.view.status.wellbeing_unanswered
+    desk.controller.apply_settings(Settings(evening_enabled=True, evening_time="18:30"))
+    enabled_again = desk.view.status.wellbeing_unanswered
+
+    # assert
+    assert (asked, disabled, enabled_again) == (True, False, True)
+
+
 def test_unanswered_evening_question_is_remembered_after_restart_only_on_its_day(
     journal: Journal,
 ) -> None:
