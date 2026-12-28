@@ -1,0 +1,576 @@
+"""Программа в сборе: настоящие контроллер, окна, журнал и файл настроек.
+
+Поддельные — ход времени, ввод, камера и уведомления.
+"""
+
+import queue
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from functools import partial
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication, QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialogButtonBox,
+    QFileDialog,
+    QLabel,
+    QWidget,
+)
+
+from common import MOSCOW, moscow, read
+from sit_tracker.app import App, is_in_call
+from sit_tracker.background_check import BackgroundCheck
+from sit_tracker.camera import Camera, CheckResult
+from sit_tracker.journal import Journal
+from sit_tracker.presence import Check
+from sit_tracker.settings import Mode, Settings, load, save
+from sit_tracker.system import Clock
+from sit_tracker.ui.settings_window import SettingsWindow
+from sit_tracker.ui.tray import Tray
+from sit_tracker.ui.wellbeing_window import WellbeingWindow
+from ui_common import button, click, field, label_texts, make_status
+
+pytestmark = pytest.mark.usefixtures("qapp")
+
+PERSON, EMPTY = Check.PERSON, Check.EMPTY
+
+
+class Notification(NamedTuple):
+    key: str
+    title: str
+    body: str
+    sound: bool
+    action: str | None
+
+
+class FakeNotifier(QObject):
+    """Запоминает уведомления вместо того, чтобы их показывать."""
+
+    clicked = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[Notification] = []
+
+    def send(
+        self, key: str, title: str, body: str, sound: bool = False, action: str | None = None
+    ) -> None:
+        self.sent.append(Notification(key, title, body, sound, action))
+
+
+class RunningCheck:
+    """Проверка камерой, которая идёт в своём потоке, пока тест не ответит за камеру."""
+
+    def __init__(self, camera: str | None, keep_frame: bool) -> None:
+        self.camera = camera
+        self.keep_frame = keep_frame
+        self._thread = threading.current_thread()
+        self._result: queue.SimpleQueue[CheckResult] = queue.SimpleQueue()
+
+    def wait_for_answer(self) -> CheckResult:
+        return self._result.get()
+
+    def answer(self, check: Check, frame: np.ndarray | None = None) -> None:
+        """Заканчивает проверку и даёт программе получить ответ."""
+        self._result.put(CheckResult(check, confidence=None, seconds=1.0, frame=frame))
+        self._thread.join(timeout=5)
+        QCoreApplication.processEvents()
+
+
+class FakeCamera:
+    def __init__(self) -> None:
+        self._started: queue.SimpleQueue[RunningCheck] = queue.SimpleQueue()
+
+    def check(self, name: str | None, keep_frame: bool) -> CheckResult:
+        running = RunningCheck(name, keep_frame)
+        self._started.put(running)
+        return running.wait_for_answer()
+
+    def next_check(self) -> RunningCheck:
+        """Очередная проверка, которую начала программа."""
+        return self._started.get(timeout=5)
+
+
+class Desk:
+    """Рабочее место, на котором запущена программа; опрашивает её тест, а не таймер."""
+
+    def __init__(
+        self,
+        folder: Path,
+        settings: Settings,
+        start: float = 0,
+        cameras: Sequence[Camera] = (),
+        **replaced: Any,
+    ) -> None:
+        """replaced — параметры App, которые тест задаёт сам."""
+        self.settings_file = folder / "settings.json"
+        self.db = folder / "journal.db"
+        self.now = self._last_input = start
+        self.cameras = list(cameras)
+        self.camera = FakeCamera()
+        self.notifier = FakeNotifier()
+        self.journal = Journal(self.db)
+        save(self.settings_file, settings)
+        parameters = {
+            "settings_file": self.settings_file,
+            "journal": self.journal,
+            "camera": BackgroundCheck(self.camera.check),
+            "notifier": self.notifier,
+            "clock": Clock(wall=lambda: start, boot=lambda: self.now),
+            "tz": MOSCOW,
+            "idle": lambda: self.now - self._last_input,
+            "in_call": lambda: False,
+            "cameras": lambda: self.cameras,
+        }
+        self.app = App(**(parameters | replaced))
+        self.app.start()
+
+    @property
+    def timer(self) -> QTimer:
+        """Таймер, по которому программа опрашивает ввод."""
+        return self.app.findChild(QTimer)
+
+    def type_for(self, seconds: int) -> None:
+        """Человек печатает."""
+        for _ in range(0, seconds, 5):
+            self.now += 5
+            self._last_input = self.now
+            self.timer.timeout.emit()
+
+    def be_still_for(self, seconds: int) -> None:
+        """Ввода нет."""
+        for _ in range(0, seconds, 5):
+            self.now += 5
+            self.timer.timeout.emit()
+
+    def choose(self, item: str) -> None:
+        """Выбирает пункт меню иконки."""
+        actions = self.app.tray.contextMenu().findChildren(QAction)
+        {action.text(): action for action in actions}[item].trigger()
+
+    def close(self) -> None:
+        self.app.quit()
+        self.journal.close()
+
+
+type OpenDesk = Callable[..., Desk]
+
+
+@pytest.fixture
+def open_desk(tmp_path: Path) -> Iterator[OpenDesk]:
+    """Desk(папка теста, ...), который после теста закрывается."""
+    opened: list[Desk] = []
+
+    def open_one(*args: Any, **kwargs: Any) -> Desk:
+        opened.append(Desk(tmp_path, *args, **kwargs))
+        return opened[-1]
+
+    yield open_one
+    for desk in opened:
+        desk.close()
+
+
+def find_window[W: QWidget](kind: type[W]) -> W:
+    """Окно вида kind, открытое сейчас."""
+    return {(type(w), w.isVisible()): w for w in QApplication.topLevelWidgets()}[kind, True]
+
+
+def count_windows(kind: type[QWidget]) -> int:
+    """Сколько окон вида kind открыто сейчас."""
+    return [(type(w), w.isVisible()) for w in QApplication.topLevelWidgets()].count((kind, True))
+
+
+def windows_on_monitors() -> list[QWidget | None]:
+    """Что человек видит в середине левого и правого монитора."""
+    return [QApplication.topLevelAt(s.geometry().center()) for s in QGuiApplication.screens()]
+
+
+def draw(tray: Tray) -> QImage:
+    return tray.icon().pixmap(22).toImage()
+
+
+def test_icon_is_drawn_and_polling_begins_at_start(open_desk: OpenDesk) -> None:
+    # act
+    desk = open_desk(Settings())
+
+    # assert: контроллер считает опросы и ждёт их каждые 5 секунд
+    assert desk.app.tray.isVisible()
+    assert not desk.app.tray.icon().isNull()
+    assert (desk.timer.isActive(), desk.timer.interval()) == (True, 5000)
+
+
+def test_mode_chosen_in_menu_acts_at_once_and_is_saved(open_desk: OpenDesk) -> None:
+    # arrange: сидение дольше порога, окна предупреждения закрывают оба монитора
+    desk = open_desk(Settings(mode=Mode.HARD, limit_min=1))
+    desk.type_for(60)
+    before = [type(window) for window in windows_on_monitors()]
+
+    # act
+    desk.choose("Мягко")
+
+    # assert
+    assert None not in before
+    assert windows_on_monitors() == [None, None]
+    assert load(desk.settings_file) == Settings(mode=Mode.SOFT, limit_min=1)
+    assert read(desk.db, "SELECT value FROM settings_history WHERE name = 'mode'") == [
+        ("hard",),
+        ("soft",),
+    ]
+
+
+def test_pause_and_resume_in_menu_reach_journal(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings())
+    desk.type_for(30)
+
+    # act
+    desk.choose("30 минут")
+    desk.type_for(15)
+    desk.choose("Продолжить")
+
+    # assert
+    assert read(desk.db, "SELECT kind, started_at, ended_at, end_reason FROM periods") == [
+        ("sitting", 0, 30, "pause"),
+        ("paused", 30, 45, "resume"),
+        ("sitting", 45, None, None),
+    ]
+
+
+def test_mode_changed_in_menu_survives_saving_of_open_settings_window(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(mode=Mode.SOFT, limit_min=30, repeat_min=5))
+    desk.choose("Настройки…")
+    window = find_window(SettingsWindow)
+
+    # act
+    desk.choose("Жёстко")
+    field(window, "Предупреждать после").setValue(45)
+    click(window, "Сохранить")
+
+    # assert
+    assert load(desk.settings_file) == Settings(mode=Mode.HARD, limit_min=45, repeat_min=5)
+    assert read(
+        desk.db, "SELECT name, value FROM settings_history ORDER BY rowid DESC LIMIT 2"
+    ) == [
+        ("limit_min", "45"),
+        ("mode", "hard"),
+    ]
+
+
+def test_settings_that_cannot_be_written_are_reported_and_still_act(open_desk: OpenDesk) -> None:
+    # arrange: на месте файла настроек появилась папка
+    desk = open_desk(Settings(mode=Mode.SOFT))
+    desk.settings_file.unlink()
+    desk.settings_file.mkdir()
+
+    # act
+    desk.choose("Жёстко")
+
+    # assert
+    [notification] = desk.notifier.sent
+    assert notification.title == "Настройки не записались"
+    assert str(desk.settings_file) in notification.body
+    assert read(desk.db, "SELECT value FROM settings_history WHERE name = 'mode'") == [
+        ("soft",),
+        ("hard",),
+    ]
+
+
+def test_check_by_button_during_periodic_check_gets_its_own_answer_with_frame(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange
+    desk = open_desk(
+        Settings(camera="Trust Webcam", camera_after_min=2),
+        cameras=[Camera("Trust Webcam", "/dev/video0"), Camera("HP Webcam", "/dev/video2")],
+    )
+    desk.be_still_for(120)
+    periodic = desk.camera.next_check()
+    desk.choose("Настройки…")
+    window = find_window(SettingsWindow)
+    field(window, "Камера").setCurrentText("HP Webcam")
+
+    # act: обе проверки идут, а окно отвечает на щелчки
+    click(window, "Проверить камеру")
+    by_button = desk.camera.next_check()
+    by_button.answer(PERSON, frame=np.zeros((480, 640, 3), np.uint8))
+    answer_in_window = label_texts(window)
+    frame_in_window = window.findChild(QLabel, "frame").pixmap()
+    periodic.answer(EMPTY)
+
+    # assert
+    assert (periodic.camera, periodic.keep_frame) == ("Trust Webcam", False)
+    assert (by_button.camera, by_button.keep_frame) == ("HP Webcam", True)
+    assert "Вижу человека (1,0 с)" in answer_in_window
+    assert not frame_in_window.isNull()
+    assert read(desk.db, "SELECT at, result FROM camera_checks") == [(120, "empty")]
+
+
+def test_camera_chosen_in_settings_is_used_by_next_periodic_check(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(
+        Settings(camera="Trust Webcam", camera_after_min=2),
+        cameras=[Camera("Trust Webcam", "/dev/video0"), Camera("HP Webcam", "/dev/video2")],
+    )
+    desk.choose("Настройки…")
+    window = find_window(SettingsWindow)
+
+    # act
+    field(window, "Камера").setCurrentText("HP Webcam")
+    click(window, "Сохранить")
+    desk.be_still_for(120)
+    check = desk.camera.next_check()
+    check.answer(PERSON)
+
+    # assert
+    assert check.camera == "HP Webcam"
+
+
+def test_late_answer_to_closed_settings_window_is_not_shown_in_new_one(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange
+    desk = open_desk(Settings())
+    desk.choose("Настройки…")
+    click(find_window(SettingsWindow), "Проверить камеру")
+    check = desk.camera.next_check()
+    find_window(SettingsWindow).close()
+    desk.choose("Настройки…")
+
+    # act
+    check.answer(PERSON)
+
+    # assert
+    assert "Вижу человека (1,0 с)" not in label_texts(find_window(SettingsWindow))
+
+
+def test_answer_after_exit_does_not_reach_closed_journal(
+    open_desk: OpenDesk, caplog: pytest.LogCaptureFixture
+) -> None:
+    # arrange
+    desk = open_desk(Settings(camera_after_min=2))
+    desk.be_still_for(120)
+    check = desk.camera.next_check()
+    desk.choose("Выход")
+    desk.journal.close()
+
+    # act
+    check.answer(EMPTY)
+
+    # assert: о записи в закрытый журнал в логе была бы ошибка
+    assert caplog.messages == []
+
+
+def test_button_in_reminder_window_snoozes_reminder(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(mode=Mode.HARD, limit_min=1, repeat_min=7))
+    desk.type_for(60)
+    left, right = windows_on_monitors()
+
+    # act
+    click(left, "Ещё 7 минут")
+
+    # assert
+    assert label_texts(right) == ["Вы сидите 1 минуту. Встаньте"]
+    assert windows_on_monitors() == [None, None]
+    assert read(desk.db, "SELECT level, reaction FROM reminders") == [("fullscreen", "snoozed")]
+
+
+def test_repeated_reminder_replaces_notification_and_adds_sound(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1))
+
+    # act
+    desk.type_for(120)
+
+    # assert: уведомление заменяет прежнее с тем же ключом
+    first, second = desk.notifier.sent
+    assert (first.title, first.sound) == ("Вы сидите 1 минуту. Встаньте", False)
+    assert (second.title, second.sound) == ("Вы сидите 2 минуты. Встаньте", True)
+    assert first.key == second.key
+
+
+def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(evening_enabled=True, evening_time="18:30"), start=moscow(28, 18, 29))
+    desk.type_for(60)
+    [question] = desk.notifier.sent
+
+    # act: на уведомление нажали дважды
+    desk.notifier.clicked.emit(question.key)
+    desk.notifier.clicked.emit(question.key)
+    opened = count_windows(WellbeingWindow)
+    window = find_window(WellbeingWindow)
+    field(window, "Спина").setValue(3)
+    field(window, "Шея").setValue(5)
+    field(window, "Голова").setValue(10)
+    click(window, "Сохранить")
+
+    # assert
+    assert (question.title, question.action) == ("Как вы себя чувствуете?", "Ответить")
+    assert opened == 1
+    assert read(desk.db, "SELECT day, back, neck, head FROM wellbeing") == [
+        ("2026-12-28", 3, 5, 10)
+    ]
+
+
+def test_exit_ends_period_and_leaves_open_reminder_without_reaction(
+    open_desk: OpenDesk, qapp: QApplication
+) -> None:
+    # arrange
+    desk = open_desk(Settings(mode=Mode.HARD, limit_min=1))
+    desk.type_for(60)
+    too_late = QTimer(singleShot=True, interval=5000)
+    too_late.timeout.connect(partial(qapp.exit, 1))
+    too_late.start()
+
+    # act
+    QTimer.singleShot(0, partial(desk.choose, "Выход"))
+    code = qapp.exec()
+
+    # assert
+    assert code == 0
+    assert read(desk.db, "SELECT kind, started_at, ended_at, end_reason FROM periods") == [
+        ("sitting", 0, 60, "quit")
+    ]
+    assert read(desk.db, "SELECT level, reaction FROM reminders") == [("fullscreen", "none")]
+
+
+def test_open_settings_window_is_raised_instead_of_opening_second_one(open_desk: OpenDesk) -> None:
+    # arrange: окно настроек заслоняет окно выбора папки
+    desk = open_desk(Settings())
+    desk.choose("Настройки…")
+    window = find_window(SettingsWindow)
+    desk.choose("Выгрузить в CSV…")
+    covered_by = QApplication.activeWindow()
+
+    # act
+    desk.choose("Настройки…")
+
+    # assert
+    assert covered_by is find_window(QFileDialog)
+    assert QApplication.activeWindow() is window
+    assert count_windows(SettingsWindow) == 1
+
+
+def test_camera_list_is_fresh_each_time_settings_open(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(), cameras=[])
+    desk.choose("Настройки…")
+    find_window(SettingsWindow).close()
+
+    # act
+    desk.cameras = [Camera("HP Webcam", "/dev/video0")]
+    desk.choose("Настройки…")
+
+    # assert
+    offered = field(find_window(SettingsWindow), "Камера")
+    assert [offered.itemText(index) for index in range(offered.count())] == [
+        "Первая рабочая",
+        "HP Webcam",
+    ]
+
+
+def choose_folder(folder: Path) -> None:
+    """Выбирает папку в открытом окне выгрузки."""
+    dialog = find_window(QFileDialog)
+    dialog.setDirectory(str(folder))
+    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Open).click()
+
+
+def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Path) -> None:
+    # arrange
+    desk = open_desk(Settings(), start=moscow(28, 12))
+    desk.type_for(30)
+    desk.choose("30 минут")
+    folder = tmp_path / "R&D <1>"
+    folder.mkdir()
+
+    # act
+    desk.choose("Выгрузить в CSV…")
+    choose_folder(folder)
+
+    # assert: текст уведомления GNOME читает как разметку
+    [notification] = desk.notifier.sent
+    assert (folder / "periods.csv").read_text(encoding="utf-8").splitlines()[1:] == [
+        "сидит,2026-12-28T12:00:00+03:00,2026-12-28T12:00:30+03:00,0.5,0.0,pause"
+    ]
+    assert (folder / "wellbeing.csv").exists()
+    assert notification.title == "Журнал выгружен"
+    assert "R&amp;D &lt;1&gt;" in notification.body
+
+
+def test_failed_export_is_reported(open_desk: OpenDesk, tmp_path: Path) -> None:
+    # arrange: на месте файла выгрузки лежит папка
+    desk = open_desk(Settings())
+    folder = tmp_path / "R&D <1>"
+    (folder / "periods.csv").mkdir(parents=True)
+
+    # act
+    desk.choose("Выгрузить в CSV…")
+    choose_folder(folder)
+
+    # assert
+    [notification] = desk.notifier.sent
+    assert notification.title == "Выгрузка не удалась"
+    assert "R&amp;D &lt;1&gt;" in notification.body
+
+
+def test_without_models_fault_is_on_icon_at_once_and_setup_is_advised(open_desk: OpenDesk) -> None:
+    # arrange
+    healthy, faulty = Tray(), Tray()
+    healthy.show_status(make_status(minutes=0, limit_min=30, fault=False))
+    faulty.show_status(make_status(minutes=0, limit_min=30, fault=True))
+
+    # act
+    desk = open_desk(Settings(limit_min=30), camera=None)
+
+    # assert
+    [notification] = desk.notifier.sent
+    assert draw(desk.app.tray) == draw(faulty) != draw(healthy)
+    assert "uv run sit-tracker setup" in notification.body
+
+
+def test_check_without_models_answers_and_advises_setup_again(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(camera_after_min=2), camera=None)
+    desk.choose("Настройки…")
+    window = find_window(SettingsWindow)
+
+    # act
+    click(window, "Проверить камеру")
+    desk.be_still_for(120)
+
+    # assert
+    at_start, by_button = desk.notifier.sent
+    assert by_button == at_start
+    assert button(window, "Проверить камеру").isEnabled()
+    assert "Камера недоступна или слишком темно (0,0 с)" in label_texts(window)
+    assert read(desk.db, "SELECT at, result FROM camera_checks") == [(120, "unavailable")]
+
+
+@pytest.mark.parametrize(
+    ("used_camera", "mic_used", "in_call"),
+    [
+        pytest.param("/dev/video2", False, True, id="second_camera"),
+        pytest.param("", True, True, id="microphone"),
+        pytest.param("", False, False, id="nothing"),
+    ],
+)
+def test_call_is_any_camera_or_microphone_in_use(
+    used_camera: str, mic_used: bool, in_call: bool
+) -> None:
+    # act
+    answer = is_in_call(
+        cameras=lambda: [Camera("Trust Webcam", "/dev/video0"), Camera("HP Webcam", "/dev/video2")],
+        device_in_use=lambda device: device == used_camera,
+        mic_in_use=lambda: mic_used,
+    )
+
+    # assert
+    assert answer is in_call
