@@ -1,15 +1,14 @@
 """Предупреждения о долгом сидении и вечерний вопрос."""
 
 from datetime import date, datetime, time
-from zoneinfo import ZoneInfo
 
 import pytest
 
+from common import MOSCOW
 from sit_tracker.reminders import Level, ReminderPolicy, evening_due
 from sit_tracker.settings import Mode, Settings
 
 NOTIFY, SOUND, WINDOW, FULLSCREEN = Level.NOTIFY, Level.SOUND, Level.WINDOW, Level.FULLSCREEN
-MOSCOW = ZoneInfo("Europe/Moscow")
 
 
 def ask_every_5_seconds(policy: ReminderPolicy, until: int) -> dict[int, Level | None]:

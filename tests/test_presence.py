@@ -10,11 +10,11 @@ from types import MappingProxyType
 
 import pytest
 
+from common import AWAY, PAUSED, SITTING
 from sit_tracker.presence import Check, PresenceTracker, Reason, State, Transition
 from sit_tracker.settings import Settings
 
 PERSON, EMPTY, BUSY, UNAVAILABLE = Check.PERSON, Check.EMPTY, Check.BUSY, Check.UNAVAILABLE
-SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
 
 
 @dataclass(frozen=True)

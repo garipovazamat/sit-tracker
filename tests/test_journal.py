@@ -6,47 +6,18 @@
 import re
 import shutil
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from common import AWAY, MOSCOW, PAUSED, SITTING, connect_reader, moscow, read
 from sit_tracker.journal import DayTotals, Journal, SchemaTooNewError
-from sit_tracker.presence import Reason, State, Transition
+from sit_tracker.presence import Reason, Transition
 
-SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
-MOSCOW, BERLIN = ZoneInfo("Europe/Moscow"), ZoneInfo("Europe/Berlin")
-
-
-@pytest.fixture
-def db_path(tmp_path: Path) -> Path:
-    return tmp_path / "journal.db"
-
-
-@pytest.fixture
-def journal(db_path: Path) -> Iterator[Journal]:
-    with closing(Journal(db_path)) as journal:
-        yield journal
-
-
-def connect_reader(path: Path) -> sqlite3.Connection:
-    """Подключение другой программы: только чтение, транзакции начинаются вручную."""
-    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
-
-
-def read(path: Path, query: str) -> list[tuple[Any, ...]]:
-    """Строки запроса через отдельное подключение."""
-    with closing(connect_reader(path)) as reader:
-        return reader.execute(query).fetchall()
-
-
-def moscow(day: int, hour: int, minute: int = 0) -> float:
-    """Секунды Unix для московского времени в декабре 2026 года."""
-    return datetime(2026, 12, day, hour, minute, tzinfo=MOSCOW).timestamp()
+BERLIN = ZoneInfo("Europe/Berlin")
 
 
 def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) -> None:
