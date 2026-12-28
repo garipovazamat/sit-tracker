@@ -19,7 +19,6 @@ from common import read
 from sit_tracker.__main__ import find_time_zone, launch, start_log
 from sit_tracker.journal import Journal
 from sit_tracker.settings import data_dir
-from ui_common import label_texts
 
 
 @pytest.fixture(autouse=True)
@@ -35,18 +34,15 @@ def restored_process_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     root.setLevel(level)
 
 
-def launch_and_leave(application: QApplication) -> tuple[int, str]:
-    """Код выхода и всё, что программа показала в окнах, прежде чем её попросили закрыться."""
+def fail_to_launch(application: QApplication) -> tuple[int, str]:
+    """Код выхода и сообщение о том, почему программа не запустилась."""
     shown: list[str] = []
-
-    def read_and_leave() -> None:
-        for window in application.topLevelWidgets():
-            shown.extend(label_texts(window))
-        application.closeAllWindows()
-        application.quit()
-
-    QTimer.singleShot(0, read_and_leave)
-    code = launch(application)
+    # Если программа всё-таки запустится, через 5 секунд она закончит работу с кодом 0.
+    too_late = QTimer(singleShot=True, interval=5000)
+    too_late.timeout.connect(application.quit)
+    too_late.start()
+    code = launch(application, show_failure=shown.append)
+    too_late.stop()
     return code, "\n".join(shown)
 
 
@@ -56,7 +52,7 @@ def test_damaged_journal_is_reported_and_left_as_is(qapp: QApplication) -> None:
     db.write_bytes(b"not a database, but the only copy of it" * 100)
 
     # act
-    code, message = launch_and_leave(qapp)
+    code, message = fail_to_launch(qapp)
 
     # assert
     assert code == 1
@@ -73,7 +69,7 @@ def test_journal_of_newer_program_is_reported_and_left_as_is(qapp: QApplication)
     before = db.read_bytes()
 
     # act
-    code, message = launch_and_leave(qapp)
+    code, message = fail_to_launch(qapp)
 
     # assert
     assert code == 1
@@ -90,7 +86,7 @@ def test_journal_locked_by_other_program_is_not_called_damaged(qapp: QApplicatio
     # act
     with closing(sqlite3.connect(db, isolation_level=None)) as other_program:
         other_program.execute("BEGIN IMMEDIATE")
-        code, message = launch_and_leave(qapp)
+        code, message = fail_to_launch(qapp)
 
     # assert
     assert code == 1
@@ -106,7 +102,7 @@ def test_program_does_not_start_when_lock_cannot_be_created(
     monkeypatch.setattr(QLockFile, "tryLock", lambda *_: False)
 
     # act
-    code, message = launch_and_leave(qapp)
+    code, message = fail_to_launch(qapp)
 
     # assert
     assert code == 1

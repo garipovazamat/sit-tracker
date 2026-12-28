@@ -6,6 +6,7 @@ import os
 import signal
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import closing
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -57,7 +58,15 @@ def main(argv: list[str] | None = None) -> int:
     return launch(QApplication(["sit-tracker"]))
 
 
-def launch(application: QApplication) -> int:
+def show_failure(reason: str) -> None:
+    """Показывает окно с причиной, по которой программа не запустилась, и ждёт, пока закроют."""
+    message = QMessageBox(QMessageBox.Icon.Critical, APP_NAME, reason)
+    message.setTextFormat(Qt.TextFormat.PlainText)
+    message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    message.exec()
+
+
+def launch(application: QApplication, show_failure: Callable[[str], None] = show_failure) -> int:
     """Работает, пока человек не выйдет из программы, и возвращает код выхода.
 
     Вторая копия только сообщает, что программа уже запущена. Если запуститься нельзя,
@@ -70,13 +79,13 @@ def launch(application: QApplication) -> int:
             _report_already_running()
             return 0
         # Две копии портили бы друг другу журнал.
-        _show_failure(f"Не удалось создать файл {lock.fileName()}: {lock.error().name}.")
+        show_failure(f"Не удалось создать файл {lock.fileName()}: {lock.error().name}.")
         return 1
     try:
         return _run(application, lock)
     except Exception as error:
         log.exception("Программа не запустилась")
-        _show_failure(_explain_failure(error))
+        show_failure(_explain_failure(error))
         return 1
 
 
@@ -174,14 +183,6 @@ def _explain_failure(error: Exception) -> str:
             )
         case _:
             return f"Ошибка при запуске: {error}."
-
-
-def _show_failure(reason: str) -> None:
-    """Показывает окно с причиной, по которой программа не запустилась, и ждёт, пока закроют."""
-    message = QMessageBox(QMessageBox.Icon.Critical, APP_NAME, reason)
-    message.setTextFormat(Qt.TextFormat.PlainText)
-    message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    message.exec()
 
 
 def _create_camera_check() -> BackgroundCheck | None:
