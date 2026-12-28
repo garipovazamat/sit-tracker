@@ -16,50 +16,48 @@ import pytest
 
 from common import read
 from sit_tracker.settings import Settings, config_dir, data_dir, save
+from sit_tracker.setup_cmd import models_dir
 
 SIT_TRACKER = Path(sys.executable).with_name("sit-tracker")
 """Команда, которую ставит uv sync."""
 
-LEAVE_DURING_CHECK = """
-import sys, threading
+PROGRAM_WITH_HUNG_CAMERA = """
+import os, sys
 import cv2, numpy as np
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSocketNotifier
 from PySide6.QtWidgets import QApplication, QPushButton
 from sit_tracker import __main__ as program
 
 class HungCamera:
-    started = threading.Event()
-
     def __init__(self, find):
         pass
 
     def check(self, name, keep_frame):
+        print("проверка идёт", flush=True)
         # Работа внутри OpenCV: поток то отпускает, то снова берёт блокировку Python.
         while True:
             cv2.GaussianBlur(np.zeros((1500, 1500, 3), np.uint8), (31, 31), 0)
-            self.started.set()
 
 class Detector:
     def __init__(self, folder):
         self.find = None
 
-def leave_during_check():
-    input()  # тест разрешает продолжать
-    widgets = application.allWidgets()
-    menu = {item.text(): item for widget in widgets for item in widget.actions()}
-    menu["Настройки…"].trigger()
-    buttons = {found.text(): found for found in application.allWidgets()
-               for found in found.findChildren(QPushButton)}
-    buttons["Проверить камеру"].click()
-    assert HungCamera.started.wait(5), "проверка камерой не началась за 5 секунд"
-    menu["Выход"].trigger()
+def press():
+    for label in os.read(sys.stdin.fileno(), 65536).decode().splitlines():
+        widgets = application.allWidgets()
+        items = {item.text(): item.trigger for widget in widgets for item in widget.actions()}
+        buttons = {button.text(): button.click for widget in widgets
+                   for button in widget.findChildren(QPushButton)}
+        (items | buttons)[label]()
 
 program.PersonDetector, program.CameraChecker = Detector, HungCamera
 application = QApplication(["sit-tracker"])
-QTimer.singleShot(0, leave_during_check)
+pressed = QSocketNotifier(sys.stdin.fileno(), QSocketNotifier.Type.Read)
+pressed.activated.connect(press)
 sys.exit(program.launch(application))
 """
-"""Программа, в которой человек выбирает «Выход», пока камера висит на проверке по кнопке."""
+"""Программа, которая нажимает пункты меню и кнопки с подписями из stdin; любая проверка камерой
+зависает, а о её начале сообщает строка в stdout."""
 
 
 class Desktop:
@@ -67,6 +65,7 @@ class Desktop:
 
     def __init__(self, folder: Path) -> None:
         self._folder = folder
+        # Программа запускает notify-send через stdbuf.
         (folder / "stdbuf").symlink_to(shutil.which("stdbuf"))
         os.mkfifo(folder / "shown")
         os.mkfifo(folder / "answer")
@@ -94,6 +93,7 @@ class Desktop:
             process = subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
                 stderr=errors,
                 env=os.environ | {"PATH": str(self._folder)},
             )
@@ -105,6 +105,25 @@ class Desktop:
         ready, _, _ = select.select([self._shown], [], [], 5)
         assert ready, "уведомления нет 5 секунд"
         return os.read(self._shown, 65536).decode()
+
+    def press(self, program: subprocess.Popen[bytes], *labels: str) -> None:
+        """Нажимает в PROGRAM_WITH_HUNG_CAMERA пункты меню и кнопки с этими подписями."""
+        program.stdin.write("".join(f"{label}\n" for label in labels).encode())
+        program.stdin.flush()
+
+    def wait_for_check(self, program: subprocess.Popen[bytes]) -> None:
+        """Ждёт, пока в PROGRAM_WITH_HUNG_CAMERA начнётся проверка камерой."""
+        ready, _, _ = select.select([program.stdout], [], [], 5)
+        assert ready, "проверка камерой не началась за 5 секунд"
+        assert program.stdout.readline().decode() == "проверка идёт\n"
+
+    def keeps_running(self, program: subprocess.Popen[bytes]) -> bool:
+        """True, если за полсекунды программа не закончила работу сама."""
+        try:
+            program.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            return True
+        return False
 
     def wait_for_exit(self, program: subprocess.Popen[bytes]) -> int:
         """Код выхода программы."""
@@ -139,16 +158,19 @@ def desktop(tmp_path: Path) -> Iterator[Desktop]:
 def test_program_without_models_works_until_signal_and_ends_period(
     desktop: Desktop, request_to_leave: signal.Signals
 ) -> None:
-    # arrange: папки с моделями нет
+    # arrange: папка моделей пуста, и о том, как их скачать, программа уведомляет при запуске
+    models_dir().mkdir()
     program = desktop.start(SIT_TRACKER)
     notification = desktop.wait_for_notification()
 
     # act
+    was_running_before_signal = desktop.keeps_running(program)
     program.send_signal(request_to_leave)
     code = desktop.wait_for_exit(program)
 
     # assert
     assert "uv run sit-tracker setup" in notification
+    assert was_running_before_signal
     assert code == 0
     assert "Traceback" not in desktop.errors
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
@@ -157,7 +179,8 @@ def test_program_without_models_works_until_signal_and_ends_period(
 
 
 def test_second_copy_reports_and_leaves_first_one_alone(desktop: Desktop) -> None:
-    # arrange
+    # arrange: без моделей программа уведомляет об этом сразу после запуска
+    models_dir().mkdir()
     first = desktop.start(SIT_TRACKER)
     desktop.wait_for_notification()
 
@@ -176,7 +199,8 @@ def test_second_copy_reports_and_leaves_first_one_alone(desktop: Desktop) -> Non
 
 
 def test_program_starts_again_right_after_being_killed(desktop: Desktop) -> None:
-    # arrange
+    # arrange: без моделей программа уведомляет об этом сразу после запуска
+    models_dir().mkdir()
     killed = desktop.start(SIT_TRACKER)
     desktop.wait_for_notification()
     killed.kill()
@@ -186,21 +210,24 @@ def test_program_starts_again_right_after_being_killed(desktop: Desktop) -> None
     started = desktop.start(SIT_TRACKER)
     notification = desktop.wait_for_notification()
 
-    # assert
-    assert "Программа уже запущена" not in notification
+    # assert: уведомление не о том, что программа уже запущена
+    assert "uv run sit-tracker setup" in notification
     assert started.poll() is None
 
 
-def test_exit_during_hung_check_is_immediate_and_leaves_nothing_behind(desktop: Desktop) -> None:
-    # arrange: сразу после запуска приходит вечерний вопрос, и его уведомление ждёт ответа
+def test_exit_during_hung_check_ends_period_and_leaves_no_lock_or_notify_send(
+    desktop: Desktop,
+) -> None:
+    # arrange: сразу после запуска приходит вечерний вопрос, и его notify-send ждёт ответа
     save(config_dir() / "settings.json", Settings(evening_enabled=True, evening_time="00:00"))
     desktop.keep_notifications_waiting()
-    program = desktop.start(sys.executable, "-c", LEAVE_DURING_CHECK)
+    program = desktop.start(sys.executable, "-c", PROGRAM_WITH_HUNG_CAMERA)
     notify_send, *_ = desktop.wait_for_notification().split()
+    desktop.press(program, "Настройки…", "Проверить камеру")
+    desktop.wait_for_check(program)
 
     # act
-    program.stdin.write(b"\n")
-    program.stdin.flush()
+    desktop.press(program, "Выход")
     code = desktop.wait_for_exit(program)
 
     # assert

@@ -4,15 +4,17 @@
 """
 
 import logging
+import os
+import resource
 import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from common import read
@@ -46,6 +48,17 @@ def fail_to_launch(application: QApplication) -> tuple[int, str]:
     return code, "\n".join(shown)
 
 
+@contextmanager
+def full_disk() -> Iterator[None]:
+    """Диск, на котором нет места: создать файл можно, а записать в него нельзя ни байта."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
 def test_damaged_journal_is_reported_and_left_as_is(qapp: QApplication) -> None:
     # arrange
     db = data_dir() / "journal.db"
@@ -62,10 +75,10 @@ def test_damaged_journal_is_reported_and_left_as_is(qapp: QApplication) -> None:
 
 
 def test_journal_of_newer_program_is_reported_and_left_as_is(qapp: QApplication) -> None:
-    # arrange
+    # arrange: версии 99 программа ещё не знает
     db = data_dir() / "journal.db"
     with closing(sqlite3.connect(db)) as newer:
-        newer.execute("PRAGMA user_version = 2")
+        newer.execute("PRAGMA user_version = 99")
     before = db.read_bytes()
 
     # act
@@ -95,18 +108,33 @@ def test_journal_locked_by_other_program_is_not_called_damaged(qapp: QApplicatio
     assert read(db, "SELECT started_at, ended_at FROM periods") == [(1000, None)]
 
 
-def test_program_does_not_start_when_lock_cannot_be_created(
-    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+def test_program_does_not_start_when_lock_cannot_be_written(qapp: QApplication) -> None:
+    # act
+    with full_disk():
+        code, message = fail_to_launch(qapp)
+
+    # assert: это отказ, а не ответ «Программа уже запущена», и журнал программа не тронула
+    assert code == 1
+    assert f"{os.environ['XDG_RUNTIME_DIR']}/sit-tracker.lock" in message
+    assert "место на диске" in message
+    assert not (data_dir() / "journal.db").exists()
+
+
+def test_program_does_not_start_when_there_is_no_folder_for_lock(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # arrange: замок не занят другой копией, а не создан, например, на полном диске
-    monkeypatch.setattr(QLockFile, "tryLock", lambda *_: False)
+    # arrange: вместо папки для замка — файл, и запасную папку Qt создать тоже негде
+    not_folder = tmp_path / "file"
+    not_folder.touch()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(not_folder))
+    monkeypatch.setenv("TMPDIR", str(not_folder))
 
     # act
     code, message = fail_to_launch(qapp)
 
     # assert
     assert code == 1
-    assert "sit-tracker.lock" in message
+    assert "XDG_RUNTIME_DIR" in message
     assert not (data_dir() / "journal.db").exists()
 
 
@@ -132,21 +160,23 @@ def test_error_in_qt_handler_is_logged_and_next_events_are_handled(
     assert handled == ["следующее событие"]
 
 
-@pytest.mark.parametrize(
-    ("system_zone", "expected"),
-    [
-        pytest.param("America/New_York", ZoneInfo("America/New_York"), id="known_name"),
-        pytest.param("MSK-3", ZoneInfo("UTC"), id="not_a_name"),
-    ],
-)
-def test_time_zone_is_found_by_system_name(
-    monkeypatch: pytest.MonkeyPatch, system_zone: str, expected: ZoneInfo
-) -> None:
+def test_time_zone_is_found_by_system_name(monkeypatch: pytest.MonkeyPatch) -> None:
     # arrange: переменная TZ важнее, чем /etc/localtime
-    monkeypatch.setenv("TZ", system_zone)
+    monkeypatch.setenv("TZ", "America/New_York")
 
     # act
     found = find_time_zone()
 
     # assert
-    assert found == expected
+    assert found == ZoneInfo("America/New_York")
+
+
+def test_time_is_utc_when_system_zone_is_not_a_known_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    # arrange: TZ может задавать и правило — сдвиг без имени из базы часовых поясов
+    monkeypatch.setenv("TZ", "MSK-3")
+
+    # act
+    found = find_time_zone()
+
+    # assert
+    assert found == ZoneInfo("UTC")

@@ -218,13 +218,14 @@ def test_mode_chosen_in_menu_acts_at_once_and_is_saved(open_desk: OpenDesk) -> N
     # arrange: сидение дольше порога, окна предупреждения закрывают оба монитора
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1))
     desk.type_for(60)
-    before = [type(window) for window in windows_on_monitors()]
+    left, right = windows_on_monitors()
+    before = [label_texts(left), label_texts(right)]
 
     # act
     desk.choose("Мягко")
 
     # assert
-    assert None not in before
+    assert before == [["Вы сидите 1 минуту. Встаньте"], ["Вы сидите 1 минуту. Встаньте"]]
     assert windows_on_monitors() == [None, None]
     assert load(desk.settings_file) == Settings(mode=Mode.SOFT, limit_min=1)
     assert read(desk.db, "SELECT value FROM settings_history WHERE name = 'mode'") == [
@@ -274,55 +275,53 @@ def test_mode_changed_in_menu_survives_saving_of_open_settings_window(open_desk:
 
 def test_settings_that_cannot_be_written_are_reported_and_still_act(open_desk: OpenDesk) -> None:
     # arrange: на месте файла настроек появилась папка
-    desk = open_desk(Settings(mode=Mode.SOFT))
+    desk = open_desk(Settings(mode=Mode.SOFT, limit_min=1))
     desk.settings_file.unlink()
     desk.settings_file.mkdir()
 
     # act
     desk.choose("Жёстко")
-
-    # assert
     [notification] = desk.notifier.sent
+    desk.type_for(60)
+
+    # assert: предупреждение пришло по новому режиму, окнами на обоих мониторах
     assert notification.title == "Настройки не записались"
     assert str(desk.settings_file) in notification.body
-    assert read(desk.db, "SELECT value FROM settings_history WHERE name = 'mode'") == [
-        ("soft",),
-        ("hard",),
-    ]
+    left, right = windows_on_monitors()
+    assert label_texts(left) == ["Вы сидите 1 минуту. Встаньте"]
+    assert label_texts(right) == ["Вы сидите 1 минуту. Встаньте"]
 
 
-def test_check_by_button_during_periodic_check_gets_its_own_answer_with_frame(
+def test_check_by_button_during_check_on_idle_gets_its_own_answer_with_frame(
     open_desk: OpenDesk,
 ) -> None:
-    # arrange
+    # arrange: ввода нет 2 минуты, и программа сама начала проверку
     desk = open_desk(
         Settings(camera="Trust Webcam", camera_after_min=2),
         start=0,
         cameras=[Camera("Trust Webcam", "/dev/video0"), Camera("HP Webcam", "/dev/video2")],
     )
     desk.be_still_for(120)
-    periodic = desk.camera.next_check()
+    on_idle = desk.camera.next_check()
     desk.choose("Настройки…")
     window = find_window(SettingsWindow)
     field(window, "Камера").setCurrentText("HP Webcam")
 
-    # act: обе проверки идут, а окно отвечает на щелчки
+    # act: обе проверки идут одновременно
     click(window, "Проверить камеру")
     by_button = desk.camera.next_check()
     by_button.answer(PERSON, frame=np.zeros((480, 640, 3), np.uint8))
-    answer_in_window = label_texts(window)
-    frame_in_window = window.findChild(QLabel, "frame").pixmap()
-    periodic.answer(EMPTY)
+    on_idle.answer(EMPTY)
 
-    # assert
-    assert (periodic.camera, periodic.keep_frame) == ("Trust Webcam", False)
+    # assert: в окне ответ на щелчок, в журнале — на проверку, которую начала программа
+    assert (on_idle.camera, on_idle.keep_frame) == ("Trust Webcam", False)
     assert (by_button.camera, by_button.keep_frame) == ("HP Webcam", True)
-    assert "Вижу человека (1,0 с)" in answer_in_window
-    assert not frame_in_window.isNull()
+    assert "Вижу человека (1,0 с)" in label_texts(window)
+    assert not window.findChild(QLabel, "frame").pixmap().isNull()
     assert read(desk.db, "SELECT at, result FROM camera_checks") == [(120, "empty")]
 
 
-def test_camera_chosen_in_settings_is_used_by_next_periodic_check(open_desk: OpenDesk) -> None:
+def test_camera_chosen_in_settings_is_used_by_next_check_on_idle(open_desk: OpenDesk) -> None:
     # arrange
     desk = open_desk(
         Settings(camera="Trust Webcam", camera_after_min=2),
@@ -373,27 +372,39 @@ def test_answer_after_exit_does_not_reach_closed_journal(
     # act
     check.answer(EMPTY)
 
-    # assert: о записи в закрытый журнал в логе была бы ошибка
+    # assert: контроллер пишет в лог о каждом отказе журнала, а закрытый журнал отказал бы
     assert caplog.messages == []
 
 
-def test_button_in_reminder_window_snoozes_reminder(open_desk: OpenDesk) -> None:
-    # arrange
+def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange: окна предупреждения закрывают оба монитора
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1, repeat_min=7))
     desk.type_for(60)
-    left, right = windows_on_monitors()
+    left, _ = windows_on_monitors()
 
     # act
     click(left, "Ещё 7 минут")
+    after_click = windows_on_monitors()
+    desk.type_for(7 * 60 - 5)
+    just_before_return = windows_on_monitors()
+    desk.type_for(5)
 
     # assert
-    assert label_texts(right) == ["Вы сидите 1 минуту. Встаньте"]
-    assert windows_on_monitors() == [None, None]
-    assert read(desk.db, "SELECT level, reaction FROM reminders") == [("fullscreen", "snoozed")]
+    assert after_click == [None, None]
+    assert just_before_return == [None, None]
+    left, right = windows_on_monitors()
+    assert label_texts(left) == ["Вы сидите 8 минут. Встаньте"]
+    assert label_texts(right) == ["Вы сидите 8 минут. Встаньте"]
+    assert read(desk.db, "SELECT level, reaction FROM reminders") == [
+        ("fullscreen", "snoozed"),
+        ("fullscreen", "none"),
+    ]
 
 
 def test_repeated_reminder_replaces_notification_and_adds_sound(open_desk: OpenDesk) -> None:
-    # arrange
+    # arrange: звук у второго предупреждения есть только в режиме «По нарастающей»
     desk = open_desk(Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1))
 
     # act
@@ -510,7 +521,7 @@ def test_camera_list_is_fresh_each_time_settings_open(open_desk: OpenDesk) -> No
 
 
 def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Path) -> None:
-    # arrange
+    # arrange: выгружаются только законченные периоды, а сидение заканчивает пауза
     desk = open_desk(Settings(), start=moscow(28, 12))
     desk.type_for(30)
     desk.choose("30 минут")
@@ -523,8 +534,9 @@ def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Pat
 
     # assert: текст уведомления GNOME читает как разметку
     [notification] = desk.notifier.sent
-    assert (folder / "periods.csv").read_text(encoding="utf-8").splitlines()[1:] == [
-        "сидит,2026-12-28T12:00:00+03:00,2026-12-28T12:00:30+03:00,0.5,0.0,pause"
+    assert (folder / "periods.csv").read_text(encoding="utf-8").splitlines() == [
+        "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
+        "сидит,2026-12-28T12:00:00+03:00,2026-12-28T12:00:30+03:00,0.5,0.0,pause",
     ]
     assert (folder / "wellbeing.csv").exists()
     assert notification.title == "Журнал выгружен"
@@ -553,7 +565,7 @@ def test_without_models_fault_is_on_icon_at_once_and_setup_is_advised(open_desk:
     healthy.show_status(make_status(minutes=0, limit_min=30, fault=False))
     faulty.show_status(make_status(minutes=0, limit_min=30, fault=True))
 
-    # act
+    # act: camera=None — нет моделей распознавания
     desk = open_desk(Settings(limit_min=30), camera=None)
 
     # assert
@@ -562,34 +574,50 @@ def test_without_models_fault_is_on_icon_at_once_and_setup_is_advised(open_desk:
     assert "uv run sit-tracker setup" in notification.body
 
 
-def test_check_without_models_answers_and_advises_setup_again(open_desk: OpenDesk) -> None:
-    # arrange
-    desk = open_desk(Settings(camera_after_min=2), start=0, camera=None)
+def test_check_by_button_without_models_answers_at_once_and_advises_setup(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange: camera=None — нет моделей распознавания; о них программа сказала при запуске
+    desk = open_desk(Settings(), camera=None)
+    desk.notifier.sent.clear()
     desk.choose("Настройки…")
     window = find_window(SettingsWindow)
 
     # act
     click(window, "Проверить камеру")
+
+    # assert
+    [notification] = desk.notifier.sent
+    assert "uv run sit-tracker setup" in notification.body
+    assert "Камера недоступна или слишком темно (0,0 с)" in label_texts(window)
+    assert button(window, "Проверить камеру").isEnabled()
+
+
+def test_check_on_idle_without_models_is_journaled_without_notification(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange: camera=None — нет моделей распознавания; о них программа сказала при запуске
+    desk = open_desk(Settings(camera_after_min=2), start=0, camera=None)
+    desk.notifier.sent.clear()
+
+    # act
     desk.be_still_for(120)
 
     # assert
-    at_start, by_button = desk.notifier.sent
-    assert by_button == at_start
-    assert button(window, "Проверить камеру").isEnabled()
-    assert "Камера недоступна или слишком темно (0,0 с)" in label_texts(window)
     assert read(desk.db, "SELECT at, result FROM camera_checks") == [(120, "unavailable")]
+    assert desk.notifier.sent == []
 
 
 @pytest.mark.parametrize(
     ("used_camera", "mic_used", "in_call"),
     [
         pytest.param("/dev/video2", False, True, id="second_camera"),
-        pytest.param("", True, True, id="microphone"),
-        pytest.param("", False, False, id="nothing"),
+        pytest.param(None, True, True, id="microphone"),
+        pytest.param(None, False, False, id="nothing"),
     ],
 )
 def test_call_is_any_camera_or_microphone_in_use(
-    used_camera: str, mic_used: bool, in_call: bool
+    used_camera: str | None, mic_used: bool, in_call: bool
 ) -> None:
     # act
     answer = is_in_call(

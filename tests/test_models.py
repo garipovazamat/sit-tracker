@@ -9,22 +9,8 @@ from unittest.mock import ANY, Mock, call
 
 import pytest
 
+from common import BrokenResponse
 from sit_tracker.models import Model, ModelError, fetch, verified
-
-
-class BrokenResponse(io.RawIOBase):
-    """Ответ сервера, который передаёт начало файла received, а затем обрывается ошибкой error."""
-
-    def __init__(self, received: bytes, error: Exception) -> None:
-        self._read_part = Mock(side_effect=[received, error])
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer: memoryview) -> int:
-        part = self._read_part()
-        buffer[: len(part)] = part
-        return len(part)
 
 
 def test_downloaded_model_is_saved_under_its_name(tmp_path: Path) -> None:

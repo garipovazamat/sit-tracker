@@ -19,7 +19,7 @@ SCREENS = """
 @pytest.fixture(scope="session")
 def application(tmp_path_factory: pytest.TempPathFactory) -> QApplication:
     """Единственное на процесс приложение с двумя мониторами: left и right."""
-    # Интерфейс русский и там, где язык системы другой.
+    # Язык системы здесь нарочно английский: интерфейс должен быть русским и тогда.
     QLocale.setDefault(QLocale(QLocale.Language.English))
     screens = tmp_path_factory.mktemp("qt") / "screens.json"
     screens.write_text(SCREENS, encoding="utf-8")
