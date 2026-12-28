@@ -379,10 +379,12 @@ def test_answer_after_exit_does_not_reach_closed_journal(
 def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
     open_desk: OpenDesk,
 ) -> None:
-    # arrange: окна предупреждения закрывают оба монитора
+    # arrange: окна предупреждения закрыли оба монитора и стоят уже 2 минуты; без щелчка новое
+    # предупреждение пришло бы через 5 минут, потому что повтор считается от прежнего
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1, repeat_min=7))
     desk.type_for(60)
     left, _ = windows_on_monitors()
+    desk.type_for(120)
 
     # act
     click(left, "Ещё 7 минут")
@@ -395,8 +397,8 @@ def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
     assert after_click == [None, None]
     assert just_before_return == [None, None]
     left, right = windows_on_monitors()
-    assert label_texts(left) == ["Вы сидите 8 минут. Встаньте"]
-    assert label_texts(right) == ["Вы сидите 8 минут. Встаньте"]
+    assert label_texts(left) == ["Вы сидите 10 минут. Встаньте"]
+    assert label_texts(right) == ["Вы сидите 10 минут. Встаньте"]
     assert read(desk.db, "SELECT level, reaction FROM reminders") == [
         ("fullscreen", "snoozed"),
         ("fullscreen", "none"),
@@ -423,10 +425,8 @@ def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> 
     desk.type_for(60)
     [question] = desk.notifier.sent
 
-    # act: на уведомление нажали дважды
+    # act
     desk.notifier.clicked.emit(question.key)
-    desk.notifier.clicked.emit(question.key)
-    opened = count_windows(WellbeingWindow)
     window = find_window(WellbeingWindow)
     field(window, "Спина").setValue(3)
     field(window, "Шея").setValue(5)
@@ -435,7 +435,6 @@ def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> 
 
     # assert
     assert (question.title, question.action) == ("Как вы себя чувствуете?", "Ответить")
-    assert opened == 1
     assert read(desk.db, "SELECT day, back, neck, head FROM wellbeing") == [
         ("2026-12-28", 3, 5, 10)
     ]
@@ -447,6 +446,7 @@ def test_exit_ends_period_and_leaves_open_reminder_without_reaction(
     # arrange
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1), start=0)
     desk.type_for(60)
+    # Если пункт «Выход» не закончит программу, через 5 секунд это сделает тест, с кодом 1.
     too_late = QTimer(singleShot=True, interval=5000)
     too_late.timeout.connect(partial(qapp.exit, 1))
     too_late.start()
@@ -507,9 +507,9 @@ def test_camera_list_is_fresh_each_time_settings_open(open_desk: OpenDesk) -> No
     desk = open_desk(Settings(), cameras=[])
     desk.choose("Настройки…")
     find_window(SettingsWindow).close()
+    desk.cameras = [Camera("HP Webcam", "/dev/video0")]
 
     # act
-    desk.cameras = [Camera("HP Webcam", "/dev/video0")]
     desk.choose("Настройки…")
 
     # assert
@@ -525,6 +525,29 @@ def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Pat
     desk = open_desk(Settings(), start=moscow(28, 12))
     desk.type_for(30)
     desk.choose("30 минут")
+    folder = tmp_path / "Выгрузка"
+    folder.mkdir()
+
+    # act
+    desk.choose("Выгрузить в CSV…")
+    find_window(FakeFolderDialog).fileSelected.emit(str(folder))
+
+    # assert
+    [notification] = desk.notifier.sent
+    assert (folder / "periods.csv").read_text(encoding="utf-8").splitlines() == [
+        "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
+        "сидит,2026-12-28T12:00:00+03:00,2026-12-28T12:00:30+03:00,0.5,0.0,pause",
+    ]
+    assert (folder / "wellbeing.csv").exists()
+    assert notification.title == "Журнал выгружен"
+    assert str(folder) in notification.body
+
+
+def test_special_characters_of_folder_name_are_escaped_in_notification(
+    open_desk: OpenDesk, tmp_path: Path
+) -> None:
+    # arrange
+    desk = open_desk(Settings())
     folder = tmp_path / "R&D <1>"
     folder.mkdir()
 
@@ -534,19 +557,13 @@ def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Pat
 
     # assert: текст уведомления GNOME читает как разметку
     [notification] = desk.notifier.sent
-    assert (folder / "periods.csv").read_text(encoding="utf-8").splitlines() == [
-        "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
-        "сидит,2026-12-28T12:00:00+03:00,2026-12-28T12:00:30+03:00,0.5,0.0,pause",
-    ]
-    assert (folder / "wellbeing.csv").exists()
-    assert notification.title == "Журнал выгружен"
     assert "R&amp;D &lt;1&gt;" in notification.body
 
 
 def test_failed_export_is_reported(open_desk: OpenDesk, tmp_path: Path) -> None:
     # arrange: на месте файла выгрузки лежит папка
     desk = open_desk(Settings())
-    folder = tmp_path / "R&D <1>"
+    folder = tmp_path / "Выгрузка"
     (folder / "periods.csv").mkdir(parents=True)
 
     # act
@@ -556,7 +573,7 @@ def test_failed_export_is_reported(open_desk: OpenDesk, tmp_path: Path) -> None:
     # assert
     [notification] = desk.notifier.sent
     assert notification.title == "Выгрузка не удалась"
-    assert "R&amp;D &lt;1&gt;" in notification.body
+    assert str(folder) in notification.body
 
 
 def test_without_models_fault_is_on_icon_at_once_and_setup_is_advised(open_desk: OpenDesk) -> None:

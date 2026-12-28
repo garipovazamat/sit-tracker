@@ -108,17 +108,19 @@ def test_setup_downloads_only_model_that_is_missing_or_damaged(
 
 
 @pytest.mark.usefixtures("load_library", "server")
-def test_shortcut_starts_program_from_environment_where_setup_was_run_last(
+def test_shortcut_starts_program_from_folder_where_setup_was_run_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # act: между установками папку программы перенесли
+    # arrange: после первой установки папку программы перенесли
     monkeypatch.setattr(sys, "executable", "/home/user/old/.venv/bin/python")
-    codes = [main(["setup"])]
+    main(["setup"])
     monkeypatch.setattr(sys, "executable", "/home/user/new/.venv/bin/python")
-    codes += [main(["setup"])]
+
+    # act
+    code = main(["setup"])
 
     # assert
-    assert codes == [0, 0]
+    assert code == 0
     text = shortcut().read_text(encoding="utf-8")
     assert "Name=Учёт сидения" in text.splitlines()
     assert 'Exec="/home/user/new/.venv/bin/sit-tracker"' in text.splitlines()
@@ -129,15 +131,17 @@ def test_shortcut_starts_program_from_environment_where_setup_was_run_last(
 def test_special_characters_of_path_are_escaped_in_shortcut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # arrange: без экранирования пробел закончил бы путь, а знак доллара начал бы переменную
-    monkeypatch.setattr(sys, "executable", "/home/user/мои $программы/.venv/bin/python")
+    # arrange: все знаки, которым в ярлыке нужно экранирование; % среди них нет, потому что
+    # программу с ним в пути GNOME не запускает при любой записи
+    monkeypatch.setattr(sys, "executable", r'/home/user/мои $"`\программы/.venv/bin/python')
 
     # act
     main(["setup"])
 
-    # assert
+    # assert: ярлык GNOME разбирает дважды, как файл и как команду, поэтому каждая обратная
+    # черта команды в файле удвоена
     lines = shortcut().read_text(encoding="utf-8").splitlines()
-    assert r'Exec="/home/user/мои \\$программы/.venv/bin/sit-tracker"' in lines
+    assert r'Exec="/home/user/мои \\$\\"\\`\\\\программы/.venv/bin/sit-tracker"' in lines
 
 
 @pytest.mark.usefixtures("load_library")

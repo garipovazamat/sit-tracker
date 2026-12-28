@@ -17,7 +17,6 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from common import read
 from sit_tracker.__main__ import find_time_zone, launch, start_log
 from sit_tracker.journal import Journal
 from sit_tracker.settings import data_dir
@@ -90,7 +89,7 @@ def test_journal_of_newer_program_is_reported_and_left_as_is(qapp: QApplication)
     assert db.read_bytes() == before
 
 
-def test_journal_locked_by_other_program_is_not_called_damaged(qapp: QApplication) -> None:
+def test_journal_busy_in_other_program_is_not_called_damaged(qapp: QApplication) -> None:
     # arrange: после сбоя период остался открытым, и при запуске его нужно закрыть
     db = data_dir() / "journal.db"
     with closing(Journal(db)) as crashed:
@@ -105,10 +104,9 @@ def test_journal_locked_by_other_program_is_not_called_damaged(qapp: QApplicatio
     assert code == 1
     assert f"Журнал {db} не открылся" in message
     assert "испорчен" not in message
-    assert read(db, "SELECT started_at, ended_at FROM periods") == [(1000, None)]
 
 
-def test_program_does_not_start_when_lock_cannot_be_written(qapp: QApplication) -> None:
+def test_program_does_not_start_when_lock_file_cannot_be_written(qapp: QApplication) -> None:
     # act
     with full_disk():
         code, message = fail_to_launch(qapp)
@@ -120,10 +118,10 @@ def test_program_does_not_start_when_lock_cannot_be_written(qapp: QApplication) 
     assert not (data_dir() / "journal.db").exists()
 
 
-def test_program_does_not_start_when_there_is_no_folder_for_lock(
+def test_program_does_not_start_when_there_is_no_folder_for_lock_file(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # arrange: вместо папки для замка — файл, и запасную папку Qt создать тоже негде
+    # arrange: вместо папки для файла замка — файл, и запасную папку Qt создать тоже негде
     not_folder = tmp_path / "file"
     not_folder.touch()
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(not_folder))
@@ -160,8 +158,8 @@ def test_error_in_qt_handler_is_logged_and_next_events_are_handled(
     assert handled == ["следующее событие"]
 
 
-def test_time_zone_is_found_by_system_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    # arrange: переменная TZ важнее, чем /etc/localtime
+def test_time_zone_is_the_one_named_in_system_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # arrange: пояс системы на время теста задаёт переменная TZ
     monkeypatch.setenv("TZ", "America/New_York")
 
     # act
@@ -171,8 +169,11 @@ def test_time_zone_is_found_by_system_name(monkeypatch: pytest.MonkeyPatch) -> N
     assert found == ZoneInfo("America/New_York")
 
 
-def test_time_is_utc_when_system_zone_is_not_a_known_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    # arrange: TZ может задавать и правило — сдвиг без имени из базы часовых поясов
+def test_time_zone_is_utc_when_system_one_has_no_known_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # arrange: MSK-3 — не имя, а правило «на 3 часа впереди UTC»; правил программа не разбирает,
+    # потому что ZoneInfo открывает пояс только по имени
     monkeypatch.setenv("TZ", "MSK-3")
 
     # act

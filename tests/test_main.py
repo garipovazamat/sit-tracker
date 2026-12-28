@@ -1,4 +1,4 @@
-"""Программа отдельным процессом: вторая копия, сигналы и аварийное завершение.
+"""Программа отдельным процессом: вторая копия, сигналы, kill -9 и выход при зависшей камере.
 
 Уведомления принимает поддельный notify-send.
 """
@@ -39,6 +39,7 @@ class HungCamera:
             cv2.GaussianBlur(np.zeros((1500, 1500, 3), np.uint8), (31, 31), 0)
 
 class Detector:
+    # Настоящему нужны модели, а до поиска человека зависшая проверка не доходит.
     def __init__(self, folder):
         self.find = None
 
@@ -217,7 +218,7 @@ def test_program_starts_again_right_after_being_killed(desktop: Desktop) -> None
     assert started.poll() is None
 
 
-def test_exit_during_hung_check_ends_period_and_leaves_no_lock_or_notify_send(
+def test_exit_during_hung_check_ends_period_and_leaves_no_lock_file_or_notify_send(
     desktop: Desktop,
 ) -> None:
     # arrange: сразу после запуска приходит вечерний вопрос, и его notify-send ждёт ответа
@@ -232,7 +233,7 @@ def test_exit_during_hung_check_ends_period_and_leaves_no_lock_or_notify_send(
     desktop.press(program, "Выход")
     code = desktop.wait_for_exit(program)
 
-    # assert
+    # assert: в XDG_RUNTIME_DIR программа хранит только файл замка
     assert code == 0
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
         ("sitting", "quit")
