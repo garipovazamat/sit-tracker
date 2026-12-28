@@ -52,12 +52,14 @@ def test_closed_periods_are_exported_and_open_one_is_not(journal: Journal, tmp_p
     ]
 
 
-def test_excess_is_counted_from_limit_of_each_period(journal: Journal, tmp_path: Path) -> None:
-    # arrange: оба раза сидел 40 минут, сначала при пороге 30, потом при пороге 15 минут
+def test_excess_is_counted_from_limit_in_force_when_sitting_ended(
+    journal: Journal, tmp_path: Path
+) -> None:
+    # arrange: порог меняли посреди сидения — в первом с 30 минут на 10, во втором с 10 на 25
     journal.start(moscow(10, 0), limit_s=30 * 60)
-    journal.apply(Transition(moscow(10, 40), Reason.LEFT, AWAY), limit_s=30 * 60)
-    journal.apply(Transition(moscow(11, 0), Reason.RETURNED, SITTING), limit_s=15 * 60)
-    journal.apply(Transition(moscow(11, 40), Reason.QUIT, None), limit_s=15 * 60)
+    journal.apply(Transition(moscow(10, 41), Reason.LEFT, AWAY), limit_s=10 * 60)
+    journal.apply(Transition(moscow(11, 0), Reason.RETURNED, SITTING), limit_s=10 * 60)
+    journal.apply(Transition(moscow(11, 40), Reason.QUIT, None), limit_s=25 * 60)
 
     # act
     export_csv(journal, tmp_path, MOSCOW)
@@ -65,9 +67,9 @@ def test_excess_is_counted_from_limit_of_each_period(journal: Journal, tmp_path:
     # assert
     assert read_lines(tmp_path / "periods.csv") == [
         "вид,начало,конец,длительность_мин,превышение_мин,чем_закончился",
-        "сидит,2026-12-26T10:00:00+03:00,2026-12-26T10:40:00+03:00,40.0,10.0,left",
-        "отсутствует,2026-12-26T10:40:00+03:00,2026-12-26T11:00:00+03:00,20.0,,returned",
-        "сидит,2026-12-26T11:00:00+03:00,2026-12-26T11:40:00+03:00,40.0,25.0,quit",
+        "сидит,2026-12-26T10:00:00+03:00,2026-12-26T10:41:00+03:00,41.0,31.0,left",
+        "отсутствует,2026-12-26T10:41:00+03:00,2026-12-26T11:00:00+03:00,19.0,,returned",
+        "сидит,2026-12-26T11:00:00+03:00,2026-12-26T11:40:00+03:00,40.0,15.0,quit",
     ]
 
 

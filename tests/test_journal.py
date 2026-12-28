@@ -54,15 +54,15 @@ def test_periods_form_a_chain_and_closed_one_keeps_reason(journal: Journal, db_p
 
     # act
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
-    journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=2700)
+    journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=1800)
 
     # assert
     assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods ORDER BY id"
+        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
     ) == [
-        ("sitting", 0, 600, "left", 1800),
-        ("away", 600, 900, "returned", 1800),
-        ("sitting", 900, None, None, 2700),
+        ("sitting", 0, 600, "left"),
+        ("away", 600, 900, "returned"),
+        ("sitting", 900, None, None),
     ]
 
 
@@ -79,22 +79,83 @@ def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) 
     ]
 
 
-def test_zero_length_period_is_not_kept(journal: Journal, db_path: Path) -> None:
+def test_false_return_leaves_one_unbroken_absence(journal: Journal, db_path: Path) -> None:
     # arrange: камера увидела человека, но больше его присутствие ничем не подтвердилось
-    journal.start(0, limit_s=1800)
-    journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
-    journal.apply(Transition(900, Reason.RETURNED_CAMERA, SITTING), limit_s=1800)
+    journal.start(moscow(26, 10, 0), limit_s=1800)
+    journal.apply(Transition(moscow(26, 10, 10), Reason.LEFT, AWAY), limit_s=1800)
+    journal.apply(Transition(moscow(26, 10, 15), Reason.RETURNED_CAMERA, SITTING), limit_s=1800)
 
     # act
+    journal.apply(Transition(moscow(26, 10, 15), Reason.LEFT, AWAY), limit_s=1800)
+
+    # assert: сидел 10 минут, вставал один раз
+    assert read(
+        db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
+    ) == [
+        ("sitting", moscow(26, 10, 0), moscow(26, 10, 10), "left"),
+        ("away", moscow(26, 10, 10), None, None),
+    ]
+    assert journal.day_totals(date(2026, 12, 26), MOSCOW, now=moscow(26, 11)) == (10 * 60, 1)
+
+
+def test_crash_soon_after_false_return_keeps_whole_absence(journal: Journal, db_path: Path) -> None:
+    # arrange: программу убили после ложного возвращения, до следующего alive
+    journal.start(0, limit_s=1800)
+    journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
+    journal.alive(840)
+    journal.apply(Transition(900, Reason.RETURNED_CAMERA, SITTING), limit_s=1800)
     journal.apply(Transition(900, Reason.LEFT, AWAY), limit_s=1800)
+
+    # act
+    with closing(Journal(db_path)):
+        periods = read(
+            db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
+        )
+
+    # assert
+    assert periods == [("sitting", 0, 600, "left"), ("away", 600, 900, "crash")]
+
+
+def test_zero_length_sitting_between_pause_and_absence_is_dropped(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange: пауза кончилась сама, а человек уже ушёл
+    journal.start(0, limit_s=1800)
+    journal.apply(Transition(600, Reason.PAUSE, PAUSED), limit_s=1800)
+    journal.apply(Transition(2400, Reason.RESUME, SITTING), limit_s=1800)
+
+    # act
+    journal.apply(Transition(2400, Reason.LEFT, AWAY), limit_s=1800)
 
     # assert
     assert read(
         db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
     ) == [
+        ("sitting", 0, 600, "pause"),
+        ("paused", 600, 2400, "resume"),
+        ("away", 2400, None, None),
+    ]
+
+
+def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: Path) -> None:
+    # arrange: программу убили во время отсутствия, а после запуска человек сразу ушёл
+    journal.start(0, limit_s=1800)
+    journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
+    journal.alive(3000)
+
+    # act
+    with closing(Journal(db_path)) as restarted:
+        restarted.start(5000, limit_s=1800)
+        restarted.apply(Transition(5000, Reason.LEFT, AWAY), limit_s=1800)
+        periods = read(
+            db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
+        )
+
+    # assert
+    assert periods == [
         ("sitting", 0, 600, "left"),
-        ("away", 600, 900, "returned_camera"),
-        ("away", 900, None, None),
+        ("away", 600, 3000, "crash"),
+        ("away", 5000, None, None),
     ]
 
 
@@ -105,19 +166,20 @@ def test_after_crash_period_ends_at_last_confirmed_moment(journal: Journal, db_p
     journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=1800)
     journal.alive(1440)
 
-    # act
+    # act: новый запуск уже с другим порогом
     with closing(Journal(db_path)) as restarted:
-        restarted.start(5000, limit_s=1800)
+        restarted.start(5000, limit_s=600)
         periods = read(
-            db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
+            db_path,
+            "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods ORDER BY id",
         )
 
     # assert
     assert periods == [
-        ("sitting", 0, 600, "left"),
-        ("away", 600, 900, "returned"),
-        ("sitting", 900, 1440, "crash"),
-        ("sitting", 5000, None, None),
+        ("sitting", 0, 600, "left", 1800),
+        ("away", 600, 900, "returned", 1800),
+        ("sitting", 900, 1440, "crash", 1800),
+        ("sitting", 5000, None, None, 600),
     ]
 
 
