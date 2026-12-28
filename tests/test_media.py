@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from subprocess import CompletedProcess
+from typing import Any
 from unittest.mock import ANY, Mock, call
 
 import pytest
@@ -123,6 +124,46 @@ def test_mic_is_free_while_only_sound_is_played() -> None:
 
 
 @pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        pytest.param(
+            {"id": 50, "info": {"state": "running", "props": {"media.class": "Audio/Sink"}}},
+            {"id": 52, "info": {"state": "running", "props": {"media.class": "Audio/Source"}}},
+            True,
+            id="recorded_mic_appeared",
+        ),
+        pytest.param(
+            {"id": 52, "info": {"state": "suspended", "props": {"media.class": "Audio/Source"}}},
+            {"id": 52, "info": {"state": "running", "props": {"media.class": "Audio/Source"}}},
+            True,
+            id="recording_began",
+        ),
+        pytest.param(
+            {"id": 52, "info": {"state": "running", "props": {"media.class": "Audio/Source"}}},
+            {"id": 52, "info": None},
+            False,
+            id="recorded_mic_disappeared",
+        ),
+    ],
+)
+def test_mic_is_judged_by_its_latest_record_when_devices_change_during_pw_dump(
+    first: dict[str, Any], second: dict[str, Any], expected: bool
+) -> None:
+    # arrange: об изменениях за время своей работы pw-dump печатает ещё один массив
+    run = Mock(
+        return_value=CompletedProcess(
+            ["pw-dump"], 0, stdout=f"{json.dumps([first])}\n{json.dumps([second])}\n"
+        )
+    )
+
+    # act
+    in_use = mic_in_use(run)
+
+    # assert
+    assert in_use is expected
+
+
+@pytest.mark.parametrize(
     "run",
     [
         pytest.param(Mock(side_effect=FileNotFoundError(2, "pw-dump")), id="not_installed"),
@@ -132,9 +173,13 @@ def test_mic_is_free_while_only_sound_is_played() -> None:
             Mock(return_value=CompletedProcess(["pw-dump"], 255, stdout="")),
             id="pipewire_not_running",
         ),
+        pytest.param(
+            Mock(return_value=CompletedProcess(["pw-dump"], 0, stdout="[]\nне JSON")),
+            id="not_json_after_objects",
+        ),
     ],
 )
-def test_mic_counts_as_free_when_pw_dump_fails(run: Mock) -> None:
+def test_mic_counts_as_free_when_pw_dump_fails(run: Mock, caplog: pytest.LogCaptureFixture) -> None:
     # «Свободен» — менее вредная ошибка: окно предупреждения может появиться во время звонка.
     # При ответе «занят» неисправный pw-dump молча отключил бы эти окна насовсем.
 
@@ -143,3 +188,4 @@ def test_mic_counts_as_free_when_pw_dump_fails(run: Mock) -> None:
 
     # assert
     assert in_use is False
+    assert caplog.messages == ["Не удалось узнать, занят ли микрофон"]
