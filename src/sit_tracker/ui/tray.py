@@ -1,5 +1,7 @@
 """Иконка в трее и её меню."""
 
+from datetime import tzinfo
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QAction,
@@ -33,12 +35,16 @@ class Tray(QSystemTrayIcon):
     pause_chosen = Signal(object)
     """Длина паузы в минутах; None — до включения."""
     resume_chosen = Signal()
+    wellbeing_clicked = Signal()
     settings_clicked = Signal()
+    journal_clicked = Signal()
     export_clicked = Signal()
     quit_clicked = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, tz: tzinfo | None = None) -> None:
+        """tz — пояс времени в меню; None — пояс системы."""
         super().__init__()
+        self._tz = tz
         self._drawn: IconSpec | None = None
         """Вид иконки, которая сейчас в трее."""
         # QSystemTrayIcon не становится владельцем меню.

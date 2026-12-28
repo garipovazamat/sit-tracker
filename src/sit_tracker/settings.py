@@ -37,6 +37,8 @@ class Settings:
     no_input_limit_min: float = 120
     """Считать ушедшим после стольких минут без ввода."""
     mode: Mode = Mode.SOFT
+    sound_enabled: bool = True
+    """Могут ли уведомления быть со звуком."""
     camera: str | None = None
     """Имя камеры; None — первая рабочая."""
     evening_enabled: bool = True

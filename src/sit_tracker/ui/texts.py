@@ -1,6 +1,7 @@
 """Тексты интерфейса, склонения и вид иконки."""
 
 from dataclasses import dataclass
+from datetime import tzinfo
 
 from sit_tracker.controller import Status
 from sit_tracker.presence import Check, State
@@ -57,6 +58,11 @@ def _sitting_color(share_of_limit: float) -> str:
     if share_of_limit >= 1:
         return RED
     return YELLOW if share_of_limit >= _CLOSE_TO_LIMIT else GREEN
+
+
+def state_text(s: Status, tz: tzinfo | None) -> str:
+    """Что сейчас значит иконка, словами; tz — пояс времени, None — пояс системы."""
+    raise NotImplementedError
 
 
 def today_text(seconds: float, stood: int) -> str:

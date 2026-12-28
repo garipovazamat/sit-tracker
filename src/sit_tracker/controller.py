@@ -3,13 +3,13 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from sit_tracker.camera import CheckResult
-from sit_tracker.journal import DayTotals, Journal
+from sit_tracker.journal import DayRecords, DayTotals, Journal
 from sit_tracker.journal_guard import JournalGuard
 from sit_tracker.presence import Check, PresenceTracker, State, Transition
 from sit_tracker.reminders import Level, ReminderPolicy, evening_due
@@ -46,6 +46,8 @@ class Status:
     mode: Mode
     paused_until: float | None
     """Конец паузы; None — паузы нет или она до ручного продолжения."""
+    wellbeing_unanswered: bool = False
+    """Сегодняшний вечерний вопрос задан, а ответа на него нет."""
 
 
 class View(Protocol):
@@ -63,7 +65,7 @@ class View(Protocol):
     def close_window(self) -> None:
         """Закрывает окно предупреждения."""
 
-    def ask_wellbeing(self) -> None:
+    def ask_wellbeing(self, sound: bool) -> None:
         """Предлагает ответить на вечерний вопрос."""
 
 
@@ -197,6 +199,14 @@ class Controller:
             self._journal.set_wellbeing, self._last_asked, back, neck, head, self._clock.now()
         )
 
+    def today(self) -> date:
+        """Сегодняшний местный день."""
+        raise NotImplementedError
+
+    def read_day(self, day: date) -> DayRecords | None:
+        """Записи журнала за местный день; None — журнал недоступен или отстаёт."""
+        raise NotImplementedError
+
     def quit(self) -> None:
         """Заканчивает текущий период перед выходом из программы."""
         now = self._observe()
@@ -314,7 +324,7 @@ class Controller:
         if evening_due(self.settings, local, present, self._last_asked):
             self._last_asked = local.date()
             self._guard.write(self._journal.mark_asked, self._last_asked)
-            self._view.ask_wellbeing()
+            self._view.ask_wellbeing(sound=False)
 
     def _show_status(self, now: float) -> None:
         today = self._local_time(now).date()

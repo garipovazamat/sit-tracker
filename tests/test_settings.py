@@ -29,6 +29,7 @@ def test_saved_settings_load_back_unchanged(tmp_path: Path) -> None:
         confirm_min=2,
         no_input_limit_min=90,
         mode=Mode.HARD,
+        sound_enabled=False,
         camera="Trust Webcam",
         evening_enabled=False,
         evening_time="21:15",
@@ -84,8 +85,8 @@ def test_invalid_and_unknown_fields_fall_back_to_defaults_and_file_stays_in_plac
     path = tmp_path / "settings.json"
     text = (
         '{"limit_min": -5, "repeat_min": true, "camera_after_min": "3", "no_input_limit_min": 90,'
-        ' "mode": "xxx", "camera": 5, "evening_enabled": "yes", "evening_time": "25:99",'
-        ' "лишнее": 1}'
+        ' "mode": "xxx", "sound_enabled": 0, "camera": 5, "evening_enabled": "yes",'
+        ' "evening_time": "25:99", "лишнее": 1}'
     )
     path.write_text(text, encoding="utf-8")
 
@@ -119,6 +120,7 @@ def test_changed_without_old_settings_lists_every_field_as_text() -> None:
         confirm_min=2,
         no_input_limit_min=90,
         mode=Mode.HARD,
+        sound_enabled=False,
         camera=None,
         evening_enabled=False,
         evening_time="21:15",
@@ -136,6 +138,7 @@ def test_changed_without_old_settings_lists_every_field_as_text() -> None:
         "confirm_min": "2",
         "no_input_limit_min": "90",
         "mode": "hard",
+        "sound_enabled": "false",
         "camera": "",
         "evening_enabled": "false",
         "evening_time": "21:15",

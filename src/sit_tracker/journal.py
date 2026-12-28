@@ -48,6 +48,18 @@ class FinishedPeriod:
 
 
 @dataclass(frozen=True)
+class CurrentPeriod:
+    """Период, который ещё идёт; моменты в секундах Unix."""
+
+    kind: State
+    started_at: float
+    now: float
+    """Момент, на который прочитан журнал."""
+    limit_s: float
+    """Порог предупреждения в секундах на момент now."""
+
+
+@dataclass(frozen=True)
 class WellbeingAnswer:
     """Ответ на вечерний вопрос: 0 — не болит, 10 — болит очень сильно."""
 
@@ -64,6 +76,17 @@ class DayTotals(NamedTuple):
     """Секунды сидения."""
     stood: int
     """Сколько раз человек вставал: число отсутствий, начавшихся в этот день."""
+
+
+@dataclass(frozen=True)
+class DayRecords:
+    """Записи журнала, относящиеся к одному местному дню."""
+
+    periods: list[FinishedPeriod | CurrentPeriod]
+    """Периоды, хотя бы частью попавшие в этот день, целиком и по порядку."""
+    totals: DayTotals
+    wellbeing: WellbeingAnswer | None
+    """Ответ на вечерний вопрос этого дня; None — ответа нет."""
 
 
 class Journal:
@@ -179,6 +202,14 @@ class Journal:
             },
         ).fetchone()
         return DayTotals(sat_s, stood)
+
+    def day_records(self, day: date, tz: tzinfo, now: float, limit_s: float) -> DayRecords:
+        """Записи за местный день; незакрытый период длится до now, его порог — limit_s."""
+        raise NotImplementedError
+
+    def wellbeing_answer(self, day: date) -> WellbeingAnswer | None:
+        """Ответ на вечерний вопрос дня day; None — ответа нет."""
+        raise NotImplementedError
 
     def finished_periods(self) -> list[FinishedPeriod]:
         """Все закрытые периоды по порядку."""

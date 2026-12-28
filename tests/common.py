@@ -1,8 +1,9 @@
-"""Общее для тестов: короткие имена состояний, московское время, чтение журнала, обрыв связи."""
+"""Общее для тестов: имена состояний, московское время, чтение и сбой журнала, обрыв связи."""
 
 import io
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,20 @@ def read(path: Path, query: str) -> list[tuple[Any, ...]]:
     """Строки запроса через отдельное подключение."""
     with closing(connect_reader(path)) as reader:
         return reader.execute(query).fetchall()
+
+
+@contextmanager
+def broken_journal(path: Path) -> Iterator[None]:
+    """Сбой журнала: чтение и запись любой таблицы дают sqlite3.OperationalError."""
+    with closing(sqlite3.connect(path)) as other:
+        tables = other.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
+        for (table,) in tables:
+            other.execute(f"ALTER TABLE {table} RENAME TO hidden_{table}")
+        try:
+            yield
+        finally:
+            for (table,) in tables:
+                other.execute(f"ALTER TABLE hidden_{table} RENAME TO {table}")
 
 
 class BrokenResponse(io.RawIOBase):

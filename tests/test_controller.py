@@ -5,8 +5,8 @@
 
 import logging
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -14,7 +14,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from common import AWAY, MOSCOW, PAUSED, SITTING, moscow, read
+from common import AWAY, MOSCOW, PAUSED, SITTING, broken_journal, moscow, read
 from sit_tracker.camera import CheckResult
 from sit_tracker.controller import Controller, Status
 from sit_tracker.journal import Journal
@@ -45,8 +45,13 @@ class FakeView:
         self.shown: list[Notification | Window] = []
         """Предупреждения по порядку."""
         self.window_is_open = False
-        self.questions = 0
+        self.question_sounds: list[bool] = []
+        """Был ли звук у каждого вечернего вопроса."""
+
+    @property
+    def questions(self) -> int:
         """Сколько раз задан вечерний вопрос."""
+        return len(self.question_sounds)
 
     def show_status(self, s: Status) -> None:
         self.status = s
@@ -61,8 +66,8 @@ class FakeView:
     def close_window(self) -> None:
         self.window_is_open = False
 
-    def ask_wellbeing(self) -> None:
-        self.questions += 1
+    def ask_wellbeing(self, sound: bool) -> None:
+        self.question_sounds.append(sound)
 
 
 class Desk:
@@ -136,20 +141,6 @@ class Desk:
 def read_periods(path: Path) -> list[tuple[Any, ...]]:
     """Периоды журнала по порядку: вид, начало, конец, чем закончился."""
     return read(path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id")
-
-
-@contextmanager
-def broken_journal(path: Path) -> Iterator[None]:
-    """Сбой журнала: чтение и запись любой таблицы дают sqlite3.OperationalError."""
-    with closing(sqlite3.connect(path)) as other:
-        tables = other.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
-        for (table,) in tables:
-            other.execute(f"ALTER TABLE {table} RENAME TO hidden_{table}")
-        try:
-            yield
-        finally:
-            for (table,) in tables:
-                other.execute(f"ALTER TABLE hidden_{table} RENAME TO {table}")
 
 
 def test_escalating_reminders_are_shown_and_recorded(journal: Journal, db_path: Path) -> None:
@@ -262,12 +253,13 @@ def test_reminder_waits_while_leaving_is_being_confirmed(journal: Journal) -> No
 
     # assert
     assert shown_while_confirming == []
-    assert desk.view.shown == [Notification(30, sound=False)]
+    assert desk.view.shown == [Notification(30, sound=True)]
 
 
 @pytest.mark.parametrize(
     ("mode", "asked_about_call"),
     [
+        pytest.param(Mode.SOFT, [30 * 60, 35 * 60, 40 * 60], id="soft"),
         # Первое предупреждение здесь и без звонка тихое.
         pytest.param(Mode.ESCALATING, [35 * 60, 40 * 60], id="escalating"),
         pytest.param(Mode.HARD, [30 * 60, 35 * 60, 40 * 60], id="hard"),
@@ -515,7 +507,7 @@ def test_lowered_limit_reminds_at_once_and_is_recorded_for_current_sitting(
     desk.controller.quit()
 
     # assert
-    assert desk.view.shown == [Notification(15, sound=False)]
+    assert desk.view.shown == [Notification(15, sound=True)]
     assert shown_limit == 10
     assert read(db_path, "SELECT kind, started_at, ended_at, limit_s FROM periods") == [
         ("sitting", 0, 900, 600)
@@ -562,6 +554,7 @@ def test_settings_history_begins_with_all_values_and_then_gets_only_changed(
         confirm_min=1.5,
         no_input_limit_min=90,
         mode=Mode.HARD,
+        sound_enabled=False,
         camera="Trust",
         evening_enabled=False,
         evening_time="19:15",
@@ -581,6 +574,7 @@ def test_settings_history_begins_with_all_values_and_then_gets_only_changed(
         (0, "confirm_min", "1.5"),
         (0, "no_input_limit_min", "90"),
         (0, "mode", "hard"),
+        (0, "sound_enabled", "false"),
         (0, "camera", "Trust"),
         (0, "evening_enabled", "false"),
         (0, "evening_time", "19:15"),
@@ -713,22 +707,106 @@ def test_evening_question_is_asked_once_a_day_across_restarts(journal: Journal) 
     assert next_evening.view.questions == 1
 
 
-def test_evening_question_waits_until_user_is_surely_present(journal: Journal) -> None:
-    # arrange: последний ввод в 18:27:55, поэтому подтверждение ухода идёт с 18:29:55 до 18:30:55
+def test_evening_question_waits_until_user_types_or_moves_mouse(journal: Journal) -> None:
+    # arrange: с 18:29:30 человек читает: камера его видит, но сообщения он может не заметить
     desk = Desk(
         journal,
-        Settings(camera_after_min=2, confirm_min=1, evening_enabled=True, evening_time="18:30"),
+        Settings(camera_after_min=2, evening_enabled=True, evening_time="18:30"),
         start=moscow(26, 18, 0),
     )
-    desk.type_until(moscow(26, 18, 27) + 55)
-    desk.be_still_until(moscow(26, 19, 0), camera=EMPTY)
-    asked_without_user = desk.view.questions
+    desk.type_until(moscow(26, 18, 29) + 30)
+    desk.be_still_until(moscow(26, 18, 50), camera=PERSON)
+    while_reading = (desk.view.status.state, desk.view.questions)
 
     # act
-    desk.type_until(moscow(26, 19, 0) + 5)
+    desk.type_until(moscow(26, 18, 50) + 5)
 
     # assert
-    assert (asked_without_user, desk.view.questions) == (0, 1)
+    assert while_reading == (SITTING, 0)
+    assert desk.view.questions == 1
+
+
+@pytest.mark.parametrize(
+    ("sound_enabled", "in_call", "sound"),
+    [
+        pytest.param(True, False, True, id="sound_enabled"),
+        pytest.param(False, False, False, id="sound_disabled"),
+        pytest.param(True, True, False, id="call"),
+    ],
+)
+def test_evening_question_has_sound_when_it_is_enabled_and_there_is_no_call(
+    journal: Journal, sound_enabled: bool, in_call: bool, sound: bool
+) -> None:
+    # arrange
+    desk = Desk(
+        journal,
+        Settings(sound_enabled=sound_enabled, evening_enabled=True, evening_time="18:30"),
+        start=moscow(26, 18, 25),
+    )
+    desk.in_call = in_call
+
+    # act
+    desk.type_until(moscow(26, 18, 30))
+
+    # assert
+    assert desk.view.question_sounds == [sound]
+
+
+def test_evening_question_stays_unanswered_until_end_of_local_day(journal: Journal) -> None:
+    # arrange: 18:30 уже прошло, поэтому вопрос задан сразу после запуска
+    desk = Desk(
+        journal, Settings(evening_enabled=True, evening_time="18:30"), start=moscow(26, 23, 50)
+    )
+
+    # act
+    desk.type_until(moscow(27, 0) - 5)
+    before_midnight = desk.view.status.wellbeing_unanswered
+    desk.type_until(moscow(27, 0))
+    at_midnight = desk.view.status.wellbeing_unanswered
+
+    # assert
+    assert (before_midnight, at_midnight) == (True, False)
+
+
+def test_unanswered_evening_question_is_remembered_after_restart_only_on_its_day(
+    journal: Journal,
+) -> None:
+    # arrange
+    settings = Settings(evening_enabled=True, evening_time="18:30")
+    first = Desk(journal, settings, start=moscow(26, 18, 25))
+    first.type_until(moscow(26, 18, 35))
+    first.controller.quit()
+
+    # act
+    same_evening = Desk(journal, settings, start=moscow(26, 18, 40))
+    same_evening.type_until(moscow(26, 18, 45))
+    same_evening.controller.quit()
+    next_morning = Desk(journal, settings, start=moscow(27, 9))
+    next_morning.type_until(moscow(27, 9, 5))
+
+    # assert
+    assert same_evening.view.status.wellbeing_unanswered is True
+    assert next_morning.view.status.wellbeing_unanswered is False
+
+
+def test_answered_evening_question_is_not_unanswered_again_after_restart(
+    journal: Journal,
+) -> None:
+    # arrange
+    settings = Settings(evening_enabled=True, evening_time="18:30")
+    first = Desk(journal, settings, start=moscow(26, 18, 25))
+    first.type_until(moscow(26, 18, 35))
+    unanswered = first.view.status.wellbeing_unanswered
+    first.controller.save_wellbeing(back=3, neck=5, head=0)
+    first.controller.quit()
+
+    # act
+    same_evening = Desk(journal, settings, start=moscow(26, 18, 40))
+    same_evening.type_until(moscow(26, 18, 45))
+
+    # assert
+    assert unanswered is True
+    assert same_evening.view.status.wellbeing_unanswered is False
 
 
 def test_wellbeing_answered_after_midnight_belongs_to_day_of_question(

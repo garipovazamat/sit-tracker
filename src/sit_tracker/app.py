@@ -155,10 +155,14 @@ class App(QObject):
         """Закрывает окно предупреждения."""
         self._reminder.close()
 
-    def ask_wellbeing(self) -> None:
+    def ask_wellbeing(self, sound: bool) -> None:
         """Предлагает уведомлением ответить на вечерний вопрос."""
         self._notifier.send(
-            "evening", "Как вы себя чувствуете?", "Оцените спину, шею и голову", action="Ответить"
+            "evening",
+            "Как вы себя чувствуете?",
+            "Оцените спину, шею и голову",
+            sound=sound,
+            action="Ответить",
         )
 
     def _start_check(self, done: Callable[[CheckResult], None]) -> None:

@@ -22,28 +22,47 @@ def reminders_only_at(levels: dict[int, Level], until: int) -> dict[int, Level |
 
 
 @pytest.mark.parametrize(
-    ("mode", "levels"),
+    ("mode", "sound_enabled", "levels"),
     [
         pytest.param(
             Mode.SOFT,
-            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: NOTIFY, 45 * 60: NOTIFY},
+            True,
+            {30 * 60: SOUND, 35 * 60: SOUND, 40 * 60: SOUND, 45 * 60: SOUND},
             id="soft",
         ),
         pytest.param(
+            Mode.SOFT,
+            False,
+            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: NOTIFY, 45 * 60: NOTIFY},
+            id="soft_without_sound",
+        ),
+        pytest.param(
             Mode.ESCALATING,
+            True,
             {30 * 60: NOTIFY, 35 * 60: SOUND, 40 * 60: WINDOW, 45 * 60: WINDOW},
             id="escalating",
         ),
         pytest.param(
+            Mode.ESCALATING,
+            False,
+            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: WINDOW, 45 * 60: WINDOW},
+            id="escalating_without_sound",
+        ),
+        pytest.param(
             Mode.HARD,
+            True,
             {30 * 60: FULLSCREEN, 35 * 60: FULLSCREEN, 40 * 60: FULLSCREEN, 45 * 60: FULLSCREEN},
             id="hard",
         ),
     ],
 )
-def test_reminders_at_limit_then_every_repeat_by_mode(mode: Mode, levels: dict[int, Level]) -> None:
+def test_reminders_at_limit_then_every_repeat_by_mode_and_sound_setting(
+    mode: Mode, sound_enabled: bool, levels: dict[int, Level]
+) -> None:
     # arrange
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=mode))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=mode, sound_enabled=sound_enabled)
+    )
 
     # act
     answers = ask_every_5_seconds(policy, until=45 * 60)
@@ -101,7 +120,7 @@ def test_lowering_limit_below_sitting_time_reminds_now() -> None:
     answer = policy.due(900)
 
     # assert
-    assert answer is NOTIFY
+    assert answer is SOUND
 
 
 def test_new_repeat_interval_applies_to_pending_reminder() -> None:
@@ -114,7 +133,7 @@ def test_new_repeat_interval_applies_to_pending_reminder() -> None:
     answers = [policy.due(2100), policy.due(2400)]
 
     # assert
-    assert answers == [None, NOTIFY]
+    assert answers == [None, SOUND]
 
 
 def test_reset_starts_reminders_over() -> None:

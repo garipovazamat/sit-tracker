@@ -2,7 +2,7 @@
 
 import pytest
 
-from common import AWAY, PAUSED, SITTING
+from common import AWAY, MOSCOW, PAUSED, SITTING, moscow
 from sit_tracker.presence import State
 from sit_tracker.ui.texts import (
     GRAY,
@@ -13,6 +13,7 @@ from sit_tracker.ui.texts import (
     icon_spec,
     reminder_text,
     snooze_text,
+    state_text,
     today_text,
 )
 from ui_common import make_status
@@ -65,6 +66,59 @@ def test_icon_has_fault_badge_in_every_state(state: State) -> None:
 
     # assert
     assert spec.badge is True
+
+
+@pytest.mark.parametrize(
+    ("minutes", "limit_min", "color", "text"),
+    [
+        pytest.param(29, 30, YELLOW, "Сидите без перерыва: 29 мин из 30", id="before_limit"),
+        pytest.param(
+            30, 30, RED, "Сидите без перерыва: 30 мин, пора встать (порог 30)", id="at_limit"
+        ),
+        pytest.param(
+            2, 2.5, YELLOW, "Сидите без перерыва: 2 мин из 2,5", id="before_fractional_limit"
+        ),
+        pytest.param(
+            3,
+            2.5,
+            RED,
+            "Сидите без перерыва: 3 мин, пора встать (порог 2,5)",
+            id="after_fractional_limit",
+        ),
+    ],
+)
+def test_state_text_calls_to_stand_up_exactly_when_icon_is_red(
+    minutes: int, limit_min: float, color: str, text: str
+) -> None:
+    # arrange
+    status = make_status(state=SITTING, minutes=minutes, limit_min=limit_min)
+
+    # act
+    shown = (icon_spec(status).color, state_text(status, MOSCOW))
+
+    # assert
+    assert shown == (color, text)
+
+
+@pytest.mark.parametrize(
+    ("state", "paused_until", "text"),
+    [
+        pytest.param(AWAY, None, "Вы отошли", id="away"),
+        pytest.param(PAUSED, moscow(28, 19, 30), "Пауза до 19:30", id="pause_with_end"),
+        pytest.param(PAUSED, None, "Пауза до включения", id="pause_until_resumed"),
+    ],
+)
+def test_state_text_explains_absence_and_pause(
+    state: State, paused_until: float | None, text: str
+) -> None:
+    # arrange
+    status = make_status(state=state, paused_until=paused_until)
+
+    # act
+    shown = state_text(status, MOSCOW)
+
+    # assert
+    assert shown == text
 
 
 @pytest.mark.parametrize(
