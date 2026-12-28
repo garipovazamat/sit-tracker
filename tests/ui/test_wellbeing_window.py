@@ -8,7 +8,7 @@ from ui_common import click, field
 pytestmark = pytest.mark.usefixtures("qapp")
 
 
-def test_answer_is_back_neck_and_head() -> None:
+def test_answer_is_three_ratings_in_order_back_neck_head() -> None:
     # arrange
     window = WellbeingWindow()
     answers: list[tuple[int, int, int]] = []

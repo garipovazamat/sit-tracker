@@ -19,6 +19,7 @@ from sit_tracker.ui.notify import Notifier
 pytestmark = pytest.mark.usefixtures("qapp")
 
 STDBUF = shutil.which("stdbuf")
+"""Настоящая программа: через неё Notifier получает номер уведомления, пока notify-send ждёт."""
 
 OPTIONS = argparse.ArgumentParser(add_help=False)
 """Параметры настоящей программы notify-send, которыми может пользоваться Notifier."""
@@ -187,15 +188,37 @@ def test_sound_is_played_only_on_request(notify_send: FakeNotifySend) -> None:
     ]
 
 
+def test_action_is_offered_only_on_request_both_on_notification_and_on_its_button(
+    notify_send: FakeNotifySend,
+) -> None:
+    # arrange
+    notifier = Notifier()
+    notify_send.show(notification_id=7)
+
+    # act
+    notifier.send("reminder", "Пора встать", "Вы сидите 30 минут", action=None)
+    wait_until(lambda: len(notify_send.calls) == 1)
+    notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
+    wait_until(lambda: len(notify_send.calls) == 2)
+
+    # assert: действие default — нажатие на само уведомление, кнопки у него нет
+    assert [call.action for call in notify_send.calls] == [
+        [],
+        ["default=Ответить", "button=Ответить"],
+    ]
+
+
 @pytest.mark.parametrize(
     ("printed", "clicked"),
     [
         pytest.param(["default"], ["evening"], id="notification_clicked"),
         pytest.param(["button"], ["evening"], id="button_clicked"),
+        # GNOME дважды сообщает о нажатии на уведомление, показанное вместо прежнего.
+        pytest.param(["default", "default"], ["evening"], id="one_click_reported_twice"),
         pytest.param([], [], id="closed"),
     ],
 )
-def test_click_on_notification_or_its_button_is_reported_with_key(
+def test_click_gives_one_signal_with_key_and_closing_gives_none(
     notify_send: FakeNotifySend, printed: list[str], clicked: list[str]
 ) -> None:
     # arrange
@@ -210,12 +233,11 @@ def test_click_on_notification_or_its_button_is_reported_with_key(
     notify_send.finish(*printed)
     wait_until(lambda: notify_send.running == [False])
 
-    # assert: действие default — нажатие на само уведомление, кнопки у него нет
-    assert notify_send.calls[0].action == ["default=Ответить", "button=Ответить"]
+    # assert
     assert clicks == clicked
 
 
-def test_replaced_notification_stops_waiting_and_new_one_is_clicked_once(
+def test_replacing_notification_ends_its_previous_program_and_click_on_new_one_is_signalled(
     notify_send: FakeNotifySend,
 ) -> None:
     # arrange
@@ -226,16 +248,38 @@ def test_replaced_notification_stops_waiting_and_new_one_is_clicked_once(
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
     wait_until(notify_send.is_waiting)
 
-    # act: о нажатии на заменённое уведомление GNOME сообщает дважды
+    # act
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
     wait_until(lambda: notify_send.running == [False, True])
     clicks_after_replacing = clicks.copy()
-    notify_send.finish("default", "default")
+    notify_send.finish("default")
     wait_until(lambda: notify_send.running == [False, False])
 
     # assert
     assert notify_send.calls[1].replace_id == "7"
     assert clicks_after_replacing == []
+    assert clicks == ["evening"]
+
+
+def test_notification_can_still_be_clicked_after_one_with_other_key(
+    notify_send: FakeNotifySend,
+) -> None:
+    # arrange
+    notifier = Notifier()
+    clicks: list[str] = []
+    notifier.clicked.connect(clicks.append)
+    notify_send.show_and_wait(notification_id=7)
+    notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
+    wait_until(notify_send.is_waiting)
+
+    # act
+    notify_send.show(notification_id=8)
+    notifier.send("reminder", "Пора встать", "Вы сидите 30 минут")
+    wait_until(lambda: notify_send.running == [True, False])
+    notify_send.finish("default")
+    wait_until(lambda: notify_send.running == [False, False])
+
+    # assert
     assert clicks == ["evening"]
 
 
@@ -271,7 +315,7 @@ def test_text_starting_with_dash_is_not_taken_for_option(notify_send: FakeNotify
 
 
 @pytest.mark.parametrize("missing", ["notify-send", "stdbuf"])
-def test_notifications_work_again_once_missing_program_appears(
+def test_missing_program_is_logged_and_notifications_work_again_once_it_appears(
     notify_send: FakeNotifySend, caplog: pytest.LogCaptureFixture, missing: str
 ) -> None:
     # arrange
@@ -291,7 +335,7 @@ def test_notifications_work_again_once_missing_program_appears(
     assert [call.body for call in notify_send.calls] == ["Вы сидите 35 минут"]
 
 
-def test_failed_notification_is_logged_and_next_one_replaces_last_shown(
+def test_failed_notification_is_logged_and_id_of_previous_one_is_kept(
     notify_send: FakeNotifySend, caplog: pytest.LogCaptureFixture
 ) -> None:
     # arrange
@@ -300,7 +344,7 @@ def test_failed_notification_is_logged_and_next_one_replaces_last_shown(
     notifier.send("reminder", "Пора встать", "Вы сидите 30 минут")
     wait_until(lambda: notify_send.running == [False])
 
-    # act
+    # act: при сбое notify-send печатает тот номер, который ему передали для замены
     notify_send.fail(notification_id=7, message="нет связи с рабочим столом")
     notifier.send("reminder", "Пора встать", "Вы сидите 35 минут")
     wait_until(lambda: caplog.messages)

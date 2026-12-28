@@ -30,7 +30,10 @@ class ReminderWindow(QObject):
         application.screenRemoved.connect(self._leave_removed_monitor)
 
     def open(self, minutes: int, fullscreen: bool, repeat_min: float) -> None:
-        """Предупреждает о сидении длиной minutes; отложить можно на repeat_min минут."""
+        """Предупреждает о сидении длиной minutes; отложить можно на repeat_min минут.
+
+        Вызывается, только когда предупреждение закрыто.
+        """
         self._minutes = minutes
         self._repeat_min = repeat_min
         self._covers_monitors = fullscreen

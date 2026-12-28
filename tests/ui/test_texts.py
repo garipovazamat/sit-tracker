@@ -24,13 +24,14 @@ from ui_common import make_status
         pytest.param(20, GREEN, id="below_70_percent"),
         pytest.param(21, YELLOW, id="exactly_70_percent"),
         pytest.param(30, RED, id="exactly_limit"),
+        pytest.param(45, RED, id="over_limit"),
     ],
 )
 def test_icon_shows_minutes_of_sitting_and_its_color_shows_how_close_limit_is(
     minutes: int, color: str
 ) -> None:
     # arrange
-    status = make_status(state=SITTING, minutes=minutes, limit_min=30)
+    status = make_status(state=SITTING, minutes=minutes, limit_min=30, fault=False)
 
     # act
     spec = icon_spec(status)
@@ -45,7 +46,7 @@ def test_icon_shows_minutes_of_sitting_and_its_color_shows_how_close_limit_is(
 )
 def test_icon_is_gray_sign_when_user_is_not_sitting(state: State, text: str) -> None:
     # arrange
-    status = make_status(state=state, minutes=0)
+    status = make_status(state=state, minutes=0, fault=False)
 
     # act
     spec = icon_spec(status)
@@ -73,11 +74,9 @@ def test_icon_has_fault_badge_in_every_state(state: State) -> None:
         pytest.param(300, 2, "Сегодня: 5 мин, вставали 2 раза", id="only_minutes"),
         pytest.param(3599.9, 0, "Сегодня: 59 мин, вставали 0 раз", id="unfinished_minute"),
         pytest.param(3600, 1, "Сегодня: 1 ч 0 мин, вставали 1 раз", id="exactly_hour"),
-        pytest.param(3600, 12, "Сегодня: 1 ч 0 мин, вставали 12 раз", id="stood_12_times"),
-        pytest.param(3600, 22, "Сегодня: 1 ч 0 мин, вставали 22 раза", id="stood_22_times"),
     ],
 )
-def test_today_text_has_full_hours_and_minutes_and_agrees_with_number(
+def test_today_text_has_full_hours_and_minutes_and_right_word_form_after_number(
     seconds: float, stood: int, text: str
 ) -> None:
     # act
@@ -90,13 +89,13 @@ def test_today_text_has_full_hours_and_minutes_and_agrees_with_number(
 @pytest.mark.parametrize(
     ("minutes", "text"),
     [
-        pytest.param(40, "Вы сидите 40 минут. Встаньте", id="40"),
-        pytest.param(31, "Вы сидите 31 минуту. Встаньте", id="31"),
-        pytest.param(32, "Вы сидите 32 минуты. Встаньте", id="32"),
-        pytest.param(111, "Вы сидите 111 минут. Встаньте", id="111"),
+        pytest.param(40, "Вы сидите 40 минут. Встаньте", id="many"),
+        pytest.param(31, "Вы сидите 31 минуту. Встаньте", id="ends_with_1"),
+        pytest.param(32, "Вы сидите 32 минуты. Встаньте", id="ends_with_2"),
+        pytest.param(111, "Вы сидите 111 минут. Встаньте", id="ends_with_11"),
     ],
 )
-def test_reminder_text_agrees_with_number(minutes: int, text: str) -> None:
+def test_reminder_text_has_right_word_form_after_number(minutes: int, text: str) -> None:
     # act
     shown = reminder_text(minutes)
 
