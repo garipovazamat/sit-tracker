@@ -192,10 +192,11 @@ def test_sound_is_played_only_on_request(notify_send: FakeNotifySend) -> None:
     [
         pytest.param(["default"], ["evening"], id="notification_clicked"),
         pytest.param(["button"], ["evening"], id="button_clicked"),
+        pytest.param(["default", "default"], ["evening"], id="one_click_reported_twice"),
         pytest.param([], [], id="closed"),
     ],
 )
-def test_click_on_notification_or_its_button_is_reported_with_key(
+def test_click_gives_one_signal_with_key_and_closing_gives_none(
     notify_send: FakeNotifySend, printed: list[str], clicked: list[str]
 ) -> None:
     # arrange
@@ -215,7 +216,7 @@ def test_click_on_notification_or_its_button_is_reported_with_key(
     assert clicks == clicked
 
 
-def test_replaced_notification_stops_waiting_and_new_one_is_clicked_once(
+def test_notification_shown_instead_of_waiting_one_ends_its_waiting_and_can_be_clicked(
     notify_send: FakeNotifySend,
 ) -> None:
     # arrange
@@ -226,11 +227,11 @@ def test_replaced_notification_stops_waiting_and_new_one_is_clicked_once(
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
     wait_until(notify_send.is_waiting)
 
-    # act: о нажатии на заменённое уведомление GNOME сообщает дважды
+    # act
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
     wait_until(lambda: notify_send.running == [False, True])
     clicks_after_replacing = clicks.copy()
-    notify_send.finish("default", "default")
+    notify_send.finish("default")
     wait_until(lambda: notify_send.running == [False, False])
 
     # assert

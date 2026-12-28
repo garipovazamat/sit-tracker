@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from PySide6.QtGui import QAction
 
-from common import PAUSED, SITTING
+from common import AWAY, PAUSED, SITTING
 from sit_tracker.presence import State
 from sit_tracker.settings import Mode
 from sit_tracker.ui.tray import Tray
@@ -39,13 +39,13 @@ def record_signals(tray: Tray) -> list[tuple[Any, ...]]:
 def test_icon_is_redrawn_only_when_it_looks_different() -> None:
     # arrange
     tray = Tray()
-    tray.show_status(make_status(minutes=20, limit_min=30, today_s=1200))
+    tray.show_status(make_status(minutes=10, limit_min=30, today_s=600))
     first = tray.icon().cacheKey()
 
     # act
-    tray.show_status(make_status(minutes=20, limit_min=30, today_s=1205))
+    tray.show_status(make_status(minutes=10, limit_min=30, today_s=605))
     five_seconds_later = tray.icon().cacheKey()
-    tray.show_status(make_status(minutes=21, limit_min=30, today_s=1260))
+    tray.show_status(make_status(minutes=11, limit_min=30, today_s=660))
     minute_later = tray.icon().cacheKey()
 
     # assert
@@ -53,37 +53,33 @@ def test_icon_is_redrawn_only_when_it_looks_different() -> None:
     assert minute_later != first
 
 
-def test_menu_offers_resume_instead_of_pause_only_while_paused() -> None:
+@pytest.mark.parametrize(
+    ("before", "now", "pause_offered", "resume_offered"),
+    [
+        pytest.param(SITTING, PAUSED, False, True, id="paused"),
+        pytest.param(PAUSED, SITTING, True, False, id="sitting"),
+        pytest.param(PAUSED, AWAY, True, False, id="away"),
+    ],
+)
+def test_menu_offers_resume_while_paused_and_pause_in_other_states(
+    before: State, now: State, pause_offered: bool, resume_offered: bool
+) -> None:
     # arrange
     tray = Tray()
+    tray.show_status(make_status(state=before, today_s=300, stood=2))
 
     # act
-    tray.show_status(make_status(state=PAUSED, today_s=300, stood=2))
-    while_paused = menu_items(tray)
-    tray.show_status(make_status(state=SITTING, today_s=15000, stood=6))
-    while_sitting = menu_items(tray)
+    tray.show_status(make_status(state=now, today_s=15000, stood=6))
 
     # assert
-    assert while_paused == [
-        ("Сегодня: 5 мин, вставали 2 раза", True),
-        ("Режим:", True),
-        ("Мягко", True),
-        ("По нарастающей", True),
-        ("Жёстко", True),
-        ("Пауза", False),
-        ("Продолжить", True),
-        ("Настройки…", True),
-        ("Выгрузить в CSV…", True),
-        ("Выход", True),
-    ]
-    assert while_sitting == [
+    assert menu_items(tray) == [
         ("Сегодня: 4 ч 10 мин, вставали 6 раз", True),
         ("Режим:", True),
         ("Мягко", True),
         ("По нарастающей", True),
         ("Жёстко", True),
-        ("Пауза", True),
-        ("Продолжить", False),
+        ("Пауза", pause_offered),
+        ("Продолжить", resume_offered),
         ("Настройки…", True),
         ("Выгрузить в CSV…", True),
         ("Выход", True),
@@ -107,11 +103,29 @@ def test_status_update_marks_current_mode_and_gives_no_signals() -> None:
 
 
 @pytest.mark.parametrize(
+    ("current", "item", "chosen"),
+    [
+        pytest.param(Mode.HARD, "Мягко", Mode.SOFT, id="soft"),
+        pytest.param(Mode.SOFT, "По нарастающей", Mode.ESCALATING, id="escalating"),
+        pytest.param(Mode.SOFT, "Жёстко", Mode.HARD, id="hard"),
+    ],
+)
+def test_clicked_mode_is_signalled(current: Mode, item: str, chosen: Mode) -> None:
+    # arrange
+    tray = Tray()
+    tray.show_status(make_status(mode=current))
+    signals = record_signals(tray)
+
+    # act
+    menu_item(tray, item).trigger()
+
+    # assert
+    assert signals == [("mode", chosen)]
+
+
+@pytest.mark.parametrize(
     ("state", "item", "signal"),
     [
-        pytest.param(SITTING, "Мягко", ("mode", Mode.SOFT), id="soft"),
-        pytest.param(SITTING, "По нарастающей", ("mode", Mode.ESCALATING), id="escalating"),
-        pytest.param(SITTING, "Жёстко", ("mode", Mode.HARD), id="hard"),
         pytest.param(SITTING, "30 минут", ("pause", 30), id="half_hour"),
         pytest.param(SITTING, "1 час", ("pause", 60), id="hour"),
         pytest.param(SITTING, "До включения", ("pause", None), id="until_resumed"),

@@ -1,4 +1,7 @@
-"""Окно настроек: поля, сохранение без потерь и проверка камеры."""
+"""Окно настроек: поля, сохранение без потерь и проверка камеры.
+
+Язык системы в тестах английский, а числа в окне всё равно пишутся с запятой.
+"""
 
 import numpy as np
 import pytest
@@ -21,17 +24,17 @@ def shown_frame(window: SettingsWindow) -> QLabel:
 
 
 def test_fields_show_current_settings() -> None:
-    # arrange
+    # arrange: ни одно значение не совпадает с тем, что показало бы незаполненное поле
     settings = Settings(
         limit_min=45,
         repeat_min=7,
         camera_after_min=3.5,
-        camera_every_min=0.5,
+        camera_every_min=1.5,
         confirm_min=2,
         no_input_limit_min=90,
         mode=Mode.HARD,
         camera="Trust Webcam",
-        evening_enabled=False,
+        evening_enabled=True,
         evening_time="21:15",
     )
 
@@ -53,13 +56,13 @@ def test_fields_show_current_settings() -> None:
         "Предупреждать после": "45 мин",
         "Повторять каждые": "7 мин",
         "Проверять камерой после бездействия": "3,5 мин",
-        "Повторять проверку камерой каждые": "0,5 мин",
+        "Повторять проверку камерой каждые": "1,5 мин",
         "Подтверждать уход в течение": "2 мин",
         "Считать ушедшим без ввода через": "90 мин",
     }
     assert field(window, "Режим предупреждений").currentText() == "Жёстко"
     assert field(window, "Камера").currentText() == "Trust Webcam"
-    assert window.findChild(QCheckBox).isChecked() is False
+    assert window.findChild(QCheckBox).isChecked() is True
     assert window.findChild(QTimeEdit).text() == "21:15"
 
 
@@ -123,62 +126,38 @@ def test_untouched_value_too_precise_for_its_field_is_saved_exactly() -> None:
     window.show()
 
     # act
+    shown = field(window, "Предупреждать после").text()
     field(window, "Повторять каждые").setValue(7)
     click(window, "Сохранить")
 
     # assert
+    assert shown == "2,33 мин"
     assert saved == [Settings(limit_min=2.3333, repeat_min=7)]
 
 
-@pytest.mark.parametrize(
-    ("entered", "expected"),
-    [
-        pytest.param(
-            0,
-            Settings(
-                limit_min=1,
-                repeat_min=1,
-                camera_after_min=0.5,
-                camera_every_min=0.5,
-                confirm_min=0.5,
-                no_input_limit_min=10,
-            ),
-            id="too_small",
-        ),
-        pytest.param(
-            1000,
-            Settings(
-                limit_min=240,
-                repeat_min=60,
-                camera_after_min=30,
-                camera_every_min=30,
-                confirm_min=10,
-                no_input_limit_min=600,
-            ),
-            id="too_big",
-        ),
-    ],
-)
-def test_number_outside_allowed_range_becomes_nearest_allowed(
-    entered: int, expected: Settings
-) -> None:
-    # arrange
-    window = SettingsWindow(Settings(), cameras=[])
-    saved: list[Settings] = []
-    window.saved.connect(saved.append)
-    window.show()
-
+def test_each_duration_field_has_limits_of_its_setting() -> None:
     # act
-    field(window, "Предупреждать после").setValue(entered)
-    field(window, "Повторять каждые").setValue(entered)
-    field(window, "Проверять камерой после бездействия").setValue(entered)
-    field(window, "Повторять проверку камерой каждые").setValue(entered)
-    field(window, "Подтверждать уход в течение").setValue(entered)
-    field(window, "Считать ушедшим без ввода через").setValue(entered)
-    click(window, "Сохранить")
+    window = SettingsWindow(Settings(), cameras=[])
 
     # assert
-    assert saved == [expected]
+    assert {
+        label: (field(window, label).minimum(), field(window, label).maximum())
+        for label in (
+            "Предупреждать после",
+            "Повторять каждые",
+            "Проверять камерой после бездействия",
+            "Повторять проверку камерой каждые",
+            "Подтверждать уход в течение",
+            "Считать ушедшим без ввода через",
+        )
+    } == {
+        "Предупреждать после": (1, 240),
+        "Повторять каждые": (1, 60),
+        "Проверять камерой после бездействия": (0.5, 30),
+        "Повторять проверку камерой каждые": (0.5, 30),
+        "Подтверждать уход в течение": (0.5, 10),
+        "Считать ушедшим без ввода через": (10, 600),
+    }
 
 
 @pytest.mark.parametrize(
@@ -186,7 +165,7 @@ def test_number_outside_allowed_range_becomes_nearest_allowed(
     [
         pytest.param("2,5", 2.5, id="comma"),
         pytest.param("2.5", 2.5, id="dot"),
-        pytest.param("0,5", 1, id="less_than_allowed"),
+        pytest.param("0,5", 1, id="below_minimum_of_1"),
     ],
 )
 def test_typed_number_is_saved(typed: str, limit_min: float) -> None:
@@ -243,7 +222,7 @@ def test_chosen_camera_that_is_disconnected_stays_in_list_and_is_kept() -> None:
     assert saved == [Settings(camera="Trust Webcam")]
 
 
-def test_check_is_asked_for_camera_in_field_and_button_is_blocked_until_answer() -> None:
+def test_camera_chosen_in_field_is_checked_and_button_is_blocked_until_answer() -> None:
     # arrange
     window = SettingsWindow(Settings(camera=None), [Camera("Trust Webcam", "/dev/video0")])
     asked: list[str | None] = []
