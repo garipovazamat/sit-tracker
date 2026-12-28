@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from sit_tracker.controller import Status
+from sit_tracker.presence import State
 from sit_tracker.settings import Mode
 
 APP_NAME = "Учёт сидения"
@@ -16,7 +17,10 @@ MODE_NAMES = {
 GREEN = "#2e8b57"
 YELLOW = "#f2b705"
 RED = "#d93025"
-GRAY = "#7a7f87"
+GRAY = "#6b7079"
+
+_CLOSE_TO_LIMIT = 0.7
+"""Доля порога, с которой иконка желтеет."""
 
 
 @dataclass(frozen=True)
@@ -32,19 +36,59 @@ class IconSpec:
 
 def icon_spec(s: Status) -> IconSpec:
     """Вид иконки для состояния программы: цвет показывает, как близок порог."""
-    raise NotImplementedError
+    match s.state:
+        case State.SITTING:
+            text, color = str(s.minutes), _sitting_color(s.minutes / s.limit_min)
+        case State.AWAY:
+            text, color = "–", GRAY
+        case State.PAUSED:
+            text, color = "II", GRAY
+    return IconSpec(text, color, badge=s.fault)
+
+
+def _sitting_color(share_of_limit: float) -> str:
+    if share_of_limit >= 1:
+        return RED
+    return YELLOW if share_of_limit >= _CLOSE_TO_LIMIT else GREEN
 
 
 def today_text(seconds: float, stood: int) -> str:
     """Итог за сегодня: сколько человек сидел и сколько раз вставал."""
-    raise NotImplementedError
+    hours, minutes = divmod(int(seconds // 60), 60)
+    sat = f"{hours} ч {minutes} мин" if hours else f"{minutes} мин"
+    return f"Сегодня: {sat}, вставали {stood} {_agree(stood, 'раз', 'раза', 'раз')}"
 
 
 def reminder_text(minutes: int) -> str:
     """Предупреждение о сидении длиной minutes."""
-    raise NotImplementedError
+    return f"Вы сидите {_minutes_text(minutes)}. Встаньте"
 
 
 def snooze_text(minutes: float) -> str:
     """Подпись кнопки, которая откладывает предупреждение на minutes."""
-    raise NotImplementedError
+    return f"Ещё {_minutes_text(minutes)}"
+
+
+def number_text(value: float) -> str:
+    """Число без лишних нулей, с запятой перед дробной частью."""
+    return f"{value:g}".replace(".", ",")
+
+
+def _minutes_text(minutes: float) -> str:
+    """Минуты в винительном падеже: «31 минуту», «2,5 минуты»."""
+    return f"{number_text(minutes)} {_agree(minutes, 'минуту', 'минуты', 'минут')}"
+
+
+def _agree(number: float, one: str, few: str, many: str) -> str:
+    """Форма слова, согласованная с числом: «1 минуту», «2 минуты», «5 минут»."""
+    if number != int(number):
+        return few
+    if 11 <= number % 100 <= 14:
+        return many
+    match number % 10:
+        case 1:
+            return one
+        case 2 | 3 | 4:
+            return few
+        case _:
+            return many
