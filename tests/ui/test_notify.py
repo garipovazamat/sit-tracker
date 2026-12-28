@@ -2,17 +2,22 @@
 
 import argparse
 import os
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QDeadlineTimer
+from PySide6.QtCore import QDeadlineTimer, qInstallMessageHandler
 from PySide6.QtTest import QTest
+from shiboken6 import delete
 
 from sit_tracker.ui.notify import Notifier
 
 pytestmark = pytest.mark.usefixtures("qapp")
+
+STDBUF = shutil.which("stdbuf")
+SED = shutil.which("sed")
 
 OPTIONS = argparse.ArgumentParser(add_help=False)
 """Параметры настоящей программы notify-send, которыми может пользоваться Notifier."""
@@ -32,28 +37,38 @@ class FakeNotifySend:
         self._program = folder / "notify-send"
         self._calls = folder / "calls"
         self._calls.touch()
-        orders = folder / "orders"
-        os.mkfifo(orders)
+        self._printed = folder / "printed"
+        self._printed.touch()
+        self._input = folder / "input"
+        os.mkfifo(self._input)
         # Открыт и на чтение, иначе запись ждала бы, пока программа откроет его со своей стороны.
-        self._orders = os.open(orders, os.O_RDWR)
+        self._to_program = os.open(self._input, os.O_RDWR)
         self._record = f"printf '%s\\t' $$ \"$@\" >> '{self._calls}'; echo >> '{self._calls}'"
-        self._wait_for_order = f"read -r order < '{orders}'; eval \"$order\""
 
     def show(self, notification_id: int) -> None:
         """Следующие вызовы показывают уведомление и сразу завершаются."""
-        self._install(f"echo {notification_id}", self._record)
+        self._install(self._record, f"echo {notification_id}")
 
     def show_and_wait(self, notification_id: int) -> None:
-        """Следующие вызовы показывают уведомление и ждут, что сделает с ним человек."""
-        self._install(f"echo {notification_id}", self._record, self._wait_for_order)
+        """Следующие вызовы показывают уведомление и ждут, что сделает с ним человек.
 
-    def fail(self, message: str) -> None:
-        """Следующие вызовы завершаются с ошибкой."""
-        self._install(self._record, f"echo '{message}' >&2", "exit 1")
+        Как и настоящая программа, sed придерживает напечатанное до своего завершения, если
+        вывод идёт не в терминал и построчный вывод не включён.
+        """
+        script = f"/^exit$/q;p;w {self._printed}"
+        self._install(
+            self._record,
+            f"echo {notification_id} > '{self._input}'",
+            f"exec {SED} -n '{script}' '{self._input}'",
+        )
 
-    def finish(self, command: str) -> None:
-        """Ждущая программа выполняет команду оболочки command и завершается."""
-        os.write(self._orders, f"{command}\n".encode())
+    def fail(self, notification_id: int, message: str) -> None:
+        """Следующие вызовы печатают номер, как и настоящая программа, но кончаются ошибкой."""
+        self._install(self._record, f"echo {notification_id}", f"echo '{message}' >&2", "exit 1")
+
+    def finish(self, *printed: str) -> None:
+        """Ждущая программа печатает строки printed и завершается."""
+        os.write(self._to_program, "\n".join([*printed, "exit", ""]).encode())
 
     @property
     def calls(self) -> list[argparse.Namespace]:
@@ -65,8 +80,13 @@ class FakeNotifySend:
         """Работает ли ещё процесс каждого вызова."""
         return [Path("/proc", call[0]).exists() for call in self._recorded()]
 
+    @property
+    def printed(self) -> str:
+        """Что напечатала программа, которая ждёт человека."""
+        return self._printed.read_text(encoding="utf-8")
+
     def close(self) -> None:
-        os.close(self._orders)
+        os.close(self._to_program)
 
     def _install(self, *commands: str) -> None:
         self._program.unlink(missing_ok=True)
@@ -84,9 +104,19 @@ def notify_send(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Fak
     """Поддельная программа вместо настоящей; пока тест не задал её поведение, программы нет."""
     folder = tmp_path / "bin"
     folder.mkdir()
+    (folder / "stdbuf").symlink_to(STDBUF)
     monkeypatch.setenv("PATH", str(folder))
     with closing(FakeNotifySend(folder)) as program:
         yield program
+
+
+@pytest.fixture
+def qt_messages() -> Iterator[list[str]]:
+    """Сообщения, которые Qt пишет в свой лог во время теста."""
+    messages: list[str] = []
+    previous = qInstallMessageHandler(lambda _kind, _context, message: messages.append(message))
+    yield messages
+    qInstallMessageHandler(previous)
 
 
 def wait_until(condition: Callable[[], object]) -> None:
@@ -142,15 +172,15 @@ def test_sound_is_played_only_on_request(notify_send: FakeNotifySend) -> None:
 
 
 @pytest.mark.parametrize(
-    ("reaction", "clicked"),
+    ("printed", "clicked"),
     [
-        pytest.param("echo default", ["evening"], id="notification_clicked"),
-        pytest.param("echo button", ["evening"], id="button_clicked"),
-        pytest.param("exit 0", [], id="closed"),
+        pytest.param(["default"], ["evening"], id="notification_clicked"),
+        pytest.param(["button"], ["evening"], id="button_clicked"),
+        pytest.param([], [], id="closed"),
     ],
 )
 def test_click_on_notification_or_its_button_is_reported_with_key(
-    notify_send: FakeNotifySend, reaction: str, clicked: list[str]
+    notify_send: FakeNotifySend, printed: list[str], clicked: list[str]
 ) -> None:
     # arrange
     notifier = Notifier()
@@ -158,10 +188,10 @@ def test_click_on_notification_or_its_button_is_reported_with_key(
     notifier.clicked.connect(clicks.append)
     notify_send.show_and_wait(notification_id=7)
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
-    wait_until(lambda: len(notify_send.calls) == 1)
+    wait_until(lambda: notify_send.printed == "7\n")
 
     # act
-    notify_send.finish(reaction)
+    notify_send.finish(*printed)
     wait_until(lambda: notify_send.running == [False])
 
     # assert: действие default — нажатие на само уведомление, кнопки у него нет
@@ -178,19 +208,50 @@ def test_replaced_notification_stops_waiting_and_new_one_is_clicked_once(
     notifier.clicked.connect(clicks.append)
     notify_send.show_and_wait(notification_id=7)
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
-    wait_until(lambda: len(notify_send.calls) == 1)
+    wait_until(lambda: notify_send.printed == "7\n")
 
     # act: о нажатии на заменённое уведомление GNOME сообщает дважды
     notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
     wait_until(lambda: notify_send.running == [False, True])
     clicks_after_replacing = clicks.copy()
-    notify_send.finish("echo default; echo default")
+    notify_send.finish("default", "default")
     wait_until(lambda: notify_send.running == [False, False])
 
     # assert
     assert notify_send.calls[1].replace_id == "7"
     assert clicks_after_replacing == []
     assert clicks == ["evening"]
+
+
+def test_waiting_program_ends_together_with_notifier(
+    notify_send: FakeNotifySend, qt_messages: list[str]
+) -> None:
+    # arrange
+    notifier = Notifier()
+    notify_send.show_and_wait(notification_id=7)
+    notifier.send("evening", "Как вы себя чувствуете?", "", action="Ответить")
+    wait_until(lambda: notify_send.printed == "7\n")
+
+    # act
+    delete(notifier)
+
+    # assert: Qt не жалуется, что процесс удалён на ходу
+    assert notify_send.running == [False]
+    assert qt_messages == []
+
+
+def test_text_starting_with_dash_is_not_taken_for_option(notify_send: FakeNotifySend) -> None:
+    # arrange
+    notifier = Notifier()
+    notify_send.show(notification_id=7)
+
+    # act
+    notifier.send("reminder", "-r", "-5 минут")
+    wait_until(lambda: notify_send.running == [False])
+
+    # assert
+    [call] = notify_send.calls
+    assert (call.title, call.body, call.replace_id) == ("-r", "-5 минут", None)
 
 
 def test_notifications_work_again_once_missing_program_appears(
@@ -221,7 +282,7 @@ def test_failed_notification_is_logged_and_next_one_replaces_last_shown(
     wait_until(lambda: notify_send.running == [False])
 
     # act
-    notify_send.fail("нет связи с рабочим столом")
+    notify_send.fail(notification_id=7, message="нет связи с рабочим столом")
     notifier.send("reminder", "Пора встать", "Вы сидите 35 минут")
     wait_until(lambda: caplog.messages)
     notify_send.show(notification_id=7)
