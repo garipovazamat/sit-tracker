@@ -148,6 +148,11 @@ class Controller:
 
         self._guard = JournalGuard()
         self._last_asked = self._guard.read(None, journal.last_asked)
+        self._answered = (
+            self._last_asked is not None
+            and self._guard.read(None, journal.wellbeing_answer, self._last_asked) is not None
+        )
+        """Есть ли ответ на последний вечерний вопрос."""
         self._totals = DayTotals(sat_s=0, stood=0)
         self._guard.write(journal.start, now, self._limit_s)
         self._guard.write(journal.log_settings, now, changed(None, settings))
@@ -195,17 +200,20 @@ class Controller:
     def save_wellbeing(self, back: int, neck: int, head: int) -> None:
         """Записывает ответ за тот день, когда был задан последний вечерний вопрос."""
         assert self._last_asked is not None, "ответ приходит только после вопроса"
-        self._guard.write(
-            self._journal.set_wellbeing, self._last_asked, back, neck, head, self._clock.now()
-        )
+        now = self._observe()
+        self._guard.write(self._journal.set_wellbeing, self._last_asked, back, neck, head, now)
+        self._answered = True
+        self._refresh_view(now)
 
     def today(self) -> date:
         """Сегодняшний местный день."""
-        raise NotImplementedError
+        return self._local_time(self._clock.now()).date()
 
     def read_day(self, day: date) -> DayRecords | None:
         """Записи журнала за местный день; None — журнал недоступен или отстаёт."""
-        raise NotImplementedError
+        return self._guard.read(
+            None, self._journal.day_records, day, self._tz, self._clock.now(), self._limit_s
+        )
 
     def quit(self) -> None:
         """Заканчивает текущий период перед выходом из программы."""
@@ -321,10 +329,13 @@ class Controller:
     def _ask_evening(self, now: float, present: bool) -> None:
         """Задаёт вечерний вопрос, если пора."""
         local = self._local_time(now)
-        if evening_due(self.settings, local, present, self._last_asked):
+        # Уведомление висит несколько секунд: кто только читает, может его не заметить.
+        attentive = present and self._tracker.has_fresh_input(now)
+        if evening_due(self.settings, local, attentive, self._last_asked):
             self._last_asked = local.date()
+            self._answered = False
             self._guard.write(self._journal.mark_asked, self._last_asked)
-            self._view.ask_wellbeing(sound=False)
+            self._view.ask_wellbeing(sound=self.settings.sound_enabled and not self._in_call())
 
     def _show_status(self, now: float) -> None:
         today = self._local_time(now).date()
@@ -341,6 +352,11 @@ class Controller:
                 stood=self._totals.stood,
                 mode=self.settings.mode,
                 paused_until=self._tracker.paused_until,
+                wellbeing_unanswered=(
+                    self.settings.evening_enabled
+                    and self._last_asked == today
+                    and not self._answered
+                ),
             )
         )
 

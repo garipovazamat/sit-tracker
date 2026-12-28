@@ -60,6 +60,9 @@ class SettingsWindow(QDialog):
             self._mode.addItem(mode_name, mode)
         self._mode.setCurrentText(MODE_NAMES[settings.mode])
         form.addRow("Режим предупреждений", self._mode)
+        self._sound_enabled = QCheckBox("включён")
+        self._sound_enabled.setChecked(settings.sound_enabled)
+        form.addRow("Звук уведомлений", self._sound_enabled)
         self._camera = _create_camera_list(settings.camera, cameras)
         form.addRow("Камера", self._camera)
 
@@ -67,7 +70,10 @@ class SettingsWindow(QDialog):
         self._check.asked.connect(self._ask_check)
         self.finished.connect(self._check.clear)
         form.addRow("", self._check)
-        form.addRow("Вечерний вопрос", self._create_evening_fields(settings))
+        evening_fields = self._create_evening_fields(settings)
+        evening_label = QLabel("Вечерний вопрос")
+        evening_label.setBuddy(self._evening_enabled)
+        form.addRow(evening_label, evening_fields)
         buttons = QDialogButtonBox()
         buttons.addButton("Сохранить", QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
@@ -115,6 +121,7 @@ class SettingsWindow(QDialog):
         return {
             **{name: box.value() for name, box in self._durations.items()},
             "mode": Mode(self._mode.currentData()),
+            "sound_enabled": self._sound_enabled.isChecked(),
             "camera": self._camera.currentData(),
             "evening_enabled": self._evening_enabled.isChecked(),
             "evening_time": self._evening_time.time().toString("HH:mm"),

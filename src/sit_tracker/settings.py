@@ -114,7 +114,7 @@ def _checked(name: str, value: object) -> object:
             return Mode(value)
         case "camera" if value is None or isinstance(value, str):
             return value
-        case "evening_enabled" if isinstance(value, bool):
+        case "sound_enabled" | "evening_enabled" if isinstance(value, bool):
             return value
         case "evening_time" if isinstance(value, str) and _HH_MM.fullmatch(value):
             return value

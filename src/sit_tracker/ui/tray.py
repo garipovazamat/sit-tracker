@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 from sit_tracker.controller import Status
 from sit_tracker.presence import State
 from sit_tracker.settings import Mode
-from sit_tracker.ui.texts import MODE_NAMES, IconSpec, icon_spec, today_text
+from sit_tracker.ui.texts import MODE_NAMES, IconSpec, icon_spec, state_text, today_text
 
 _ICON_SIZES = (22, 32, 44, 64)
 """Размеры иконки в точках: для обычных экранов и экранов двойной плотности."""
@@ -49,6 +49,8 @@ class Tray(QSystemTrayIcon):
         """Вид иконки, которая сейчас в трее."""
         # QSystemTrayIcon не становится владельцем меню.
         self._menu = QMenu()
+        self._state = self._menu.addAction("")
+        self._state.setEnabled(False)
         self._today = self._menu.addAction("")
         self._today.setEnabled(False)
         self._menu.addAction("Режим:").setEnabled(False)
@@ -56,7 +58,10 @@ class Tray(QSystemTrayIcon):
         self._pause = self._add_pause_menu()
         self._resume = self._menu.addAction("Продолжить")
         self._resume.triggered.connect(self.resume_chosen)
+        self._wellbeing = self._menu.addAction("Как вы себя чувствуете?…")
+        self._wellbeing.triggered.connect(self.wellbeing_clicked)
         self._menu.addAction("Настройки…").triggered.connect(self.settings_clicked)
+        self._menu.addAction("Журнал…").triggered.connect(self.journal_clicked)
         self._menu.addAction("Выгрузить в CSV…").triggered.connect(self.export_clicked)
         self._menu.addAction("Выход").triggered.connect(self.quit_clicked)
         self.setContextMenu(self._menu)
@@ -92,11 +97,13 @@ class Tray(QSystemTrayIcon):
         if spec != self._drawn:
             self._drawn = spec
             self.setIcon(_draw_icon(spec))
+        self._state.setText(state_text(s, self._tz))
         self._today.setText(today_text(s.today_s, s.stood))
         self._modes[s.mode].setChecked(True)
         paused = s.state is State.PAUSED
         self._pause.menuAction().setVisible(not paused)
         self._resume.setVisible(paused)
+        self._wellbeing.setVisible(s.wellbeing_unanswered)
 
 
 def _draw_icon(spec: IconSpec) -> QIcon:

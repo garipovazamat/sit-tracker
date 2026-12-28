@@ -16,6 +16,8 @@ _SLEEP_GAP_S = 60
 """Разрыв между опросами, после которого считается, что компьютер спал."""
 _WINDOW_CHECK_S = 20
 """Через сколько секунд без ввода проверять камерой при открытом окне предупреждения."""
+_FRESH_INPUT_S = 5
+"""Сколько секунд после ввода человек наверняка смотрит на экран: это время между опросами."""
 _CONFIRM_REPEATS = 3
 """Сколько ещё проверок после первого ответа «никого» подтверждают уход."""
 _FAULT_GRACE_S = 15 * 60
@@ -200,6 +202,10 @@ class PresenceTracker:
     def stop(self, now: float) -> list[Transition]:
         """Закрывает текущий период при выходе из программы."""
         return [Transition(now, Reason.QUIT, None)]
+
+    def has_fresh_input(self, now: float) -> bool:
+        """Двигал ли человек мышью или печатал только что."""
+        return now - self._last_input <= _FRESH_INPUT_S
 
     def sitting_seconds(self, now: float) -> float:
         """Сколько секунд длится текущее сидение; 0, если человек не сидит."""

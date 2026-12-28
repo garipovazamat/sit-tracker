@@ -20,6 +20,7 @@ from sit_tracker.media import device_in_use, mic_in_use
 from sit_tracker.presence import Check
 from sit_tracker.settings import Mode, Settings, changed, load, save
 from sit_tracker.system import Clock, idle_seconds
+from sit_tracker.ui.journal_window import JournalWindow
 from sit_tracker.ui.notify import Notifier
 from sit_tracker.ui.reminder_window import ReminderWindow
 from sit_tracker.ui.settings_window import SettingsWindow
@@ -103,11 +104,13 @@ class App(QObject):
         notifier.clicked.connect(self._open_wellbeing)
 
     def _create_tray(self) -> Tray:
-        tray = Tray()
+        tray = Tray(self._tz)
         tray.mode_chosen.connect(self._change_mode)
         tray.pause_chosen.connect(self._controller.pause)
         tray.resume_chosen.connect(self._controller.resume)
+        tray.wellbeing_clicked.connect(self._open_wellbeing)
         tray.settings_clicked.connect(self._open_settings)
+        tray.journal_clicked.connect(self._open_journal)
         tray.export_clicked.connect(self._open_export)
         tray.quit_clicked.connect(self.quit)
         return tray
@@ -140,8 +143,11 @@ class App(QObject):
         self._controller.quit()
 
     def show_status(self, s: Status) -> None:
-        """Обновляет иконку и меню; без моделей всегда показывает неисправность."""
+        """Обновляет иконку, меню и открытый журнал; без моделей всегда показывает неисправность."""
         self.tray.show_status(replace(s, fault=s.fault or self._camera is None))
+        window = self._windows.get(JournalWindow)
+        if isinstance(window, JournalWindow) and window.isVisible():
+            window.refresh()
 
     def notify(self, minutes: int, sound: bool) -> None:
         """Показывает уведомление о сидении длиной minutes вместо прежнего."""
@@ -231,6 +237,12 @@ class App(QObject):
         window = WellbeingWindow()
         window.answered.connect(self._controller.save_wellbeing)
         return window
+
+    def _open_journal(self) -> None:
+        self._open(JournalWindow, self._create_journal_window)
+
+    def _create_journal_window(self) -> JournalWindow:
+        return JournalWindow(self._controller.read_day, self._controller.today, self._tz)
 
     def _open_export(self) -> None:
         self._open(QFileDialog, self._create_export_window)
