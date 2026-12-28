@@ -51,12 +51,12 @@ def test_user_is_found_by_face_when_only_head_is_visible() -> None:
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert: 0.92 — оценка лица; если бы искали только фигуру, было бы (False, 0.00)
+    # assert: 0.92 — уверенность для лица; если бы искали только фигуру, было бы (False, 0.00)
     assert answer == (True, pytest.approx(0.92, abs=0.03))
 
 
 @needs_models
-def test_person_without_visible_face_is_found_far_from_camera() -> None:
+def test_person_without_visible_face_is_found_at_40_percent_of_frame_height() -> None:
     # arrange: верхние 230 строк снимка — голова, без них остаются плечи и туловище; в кадре они
     # занимают 40% высоты. От высоты квадрата 640×640, в котором ищет модель, это только 30%,
     # поэтому с долей, посчитанной от него, человек не нашёлся бы
@@ -78,9 +78,9 @@ def test_person_without_visible_face_is_found_when_light_shines_into_camera() ->
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert: оценка верна, только если модель получила цвета в порядке RGB и сам кадр, а не
-    # сжатый до 320 точек для поиска лица: иначе было бы 0.26 и 0.36, при обычном свете
-    # разницы почти нет
+    # assert: такая уверенность бывает, только если модель получила цвета в порядке RGB и сам
+    # кадр, а не сжатый до 320 точек для поиска лица: иначе было бы 0.26 и 0.36, при обычном
+    # свете разницы почти нет
     assert answer == (True, pytest.approx(0.57, abs=0.03))
 
 
@@ -92,7 +92,7 @@ def test_cup_is_not_taken_for_person() -> None:
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert: 0.00 — лучшая оценка человека
+    # assert: 0.00 — наибольшая уверенность, что на снимке человек
     assert answer == (False, pytest.approx(0.0, abs=0.03))
 
 
@@ -105,7 +105,7 @@ def test_too_small_person_is_not_counted() -> None:
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert: 0.00 — лучшая оценка среди оставшихся, достаточно крупных рамок
+    # assert: 0.00 — наибольшая уверенность среди оставшихся, достаточно крупных рамок
     assert answer == (False, pytest.approx(0.0, abs=0.03))
 
 

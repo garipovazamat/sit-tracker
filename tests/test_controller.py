@@ -326,8 +326,9 @@ def test_reminder_is_not_repeated_in_empty_room(journal: Journal, db_path: Path)
     # act
     desk.be_still_until(1925, camera=EMPTY)
 
-    # assert
+    # assert: камера включилась к первому повтору, и три проверки подтвердили уход
     assert desk.view.shown == [Notification(30, sound=True)]
+    assert desk.checks_requested == [1860, 1880, 1900, 1920]
     assert read_periods(db_path) == [("sitting", 0, 1805, "left"), ("away", 1805, None, None)]
 
 
@@ -386,18 +387,26 @@ def test_reminder_waits_for_answer_to_check_started_before_it(journal: Journal) 
     ("last_input", "camera", "checks"),
     [
         pytest.param(1780, EMPTY, [], id="input_20_seconds_ago"),
-        pytest.param(1670, PERSON, [1790], id="user_seen_10_seconds_ago"),
-        pytest.param(1670, UNAVAILABLE, [1790], id="camera_failed_10_seconds_ago"),
+        pytest.param(1660, PERSON, [1780], id="user_seen_20_seconds_ago"),
+        pytest.param(1660, UNAVAILABLE, [1780], id="camera_failed_20_seconds_ago"),
+        pytest.param(1655, PERSON, [1775, 1800], id="user_seen_25_seconds_ago"),
+        pytest.param(1655, UNAVAILABLE, [1775, 1800], id="camera_failed_25_seconds_ago"),
     ],
 )
-def test_reminder_needs_no_check_within_20_seconds_after_input_or_camera_answer(
+def test_camera_checks_before_reminder_only_if_input_or_its_answer_is_older_than_20_seconds(
     journal: Journal, last_input: float, camera: Check, checks: list[float]
 ) -> None:
-    # arrange: предупреждение наступит в 1800; обычная проверка — через 2 минуты без ввода, после
-    # ввода в 1670 это 1790
+    # arrange: предупреждение наступит в 1800. Обычная проверка — через 2 минуты без ввода: после
+    # ввода в 1660 это 1780, после ввода в 1655 — 1775; следующая обычная — ещё через минуту
     desk = Desk(
         journal,
-        Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
+        Settings(
+            limit_min=30,
+            camera_after_min=2,
+            camera_every_min=1,
+            mode=Mode.SOFT,
+            sound_enabled=True,
+        ),
     )
     desk.type_until(last_input)
 
@@ -579,8 +588,8 @@ def test_single_camera_failure_before_reminder_does_not_end_sitting_of_reading_u
     journal: Journal, db_path: Path
 ) -> None:
     # arrange: человек читает с 1770, и перед предупреждением камера один раз отказала. Обычные
-    # проверки начались бы только через 30 минут без ввода, а после отказа камеры человек без
-    # подтверждений считается ушедшим уже через 15 минут, в 2670
+    # проверки начались бы только через 30 минут без ввода, в 3570, а человек, которого после
+    # отказа камеры ничто не подтвердило, считается ушедшим уже через 15 минут, в 2670
     desk = Desk(
         journal,
         Settings(
@@ -593,7 +602,9 @@ def test_single_camera_failure_before_reminder_does_not_end_sitting_of_reading_u
     # act
     desk.be_still_until(2670, camera=PERSON)
 
-    # assert
+    # assert: после отказа камера включилась снова через минуту, как повторяются обычные
+    # проверки, и увидела человека; дальше ждёт их срока
+    assert desk.checks_requested == [1800, 1860]
     assert read_periods(db_path) == [("sitting", 0, None, None)]
 
 
@@ -635,7 +646,7 @@ def test_every_reminder_during_call_is_quiet_notification(
 def test_camera_answer_is_recorded_with_time_when_check_started(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange
+    # arrange: запуск считается вводом, поэтому первая проверка через 2 минуты после него
     desk = Desk(journal, Settings(camera_after_min=2))
     desk.poll_until(120)
 
@@ -740,7 +751,8 @@ def test_unavailable_camera_answered_at_once_is_fault_and_does_not_block_next_ch
     journal: Journal,
 ) -> None:
     # arrange: модели распознавания не скачаны, проверять нечем, и программа отвечает
-    # «недоступна» прямо из start_check, не начиная проверку
+    # «недоступна» прямо из start_check, не начиная проверку; запуск считается вводом, поэтому
+    # первый запрос через 2 минуты после него
     desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1))
     desk.start_check = lambda done: done(CheckResult(UNAVAILABLE, confidence=None, seconds=0.0))
 
@@ -756,8 +768,9 @@ def test_camera_failure_before_last_input_does_not_end_sitting(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange: через 30 минут без ввода, в 2400, камера отказала, и человек сочтён ушедшим: после
-    # отказа камеры на это хватает 15 минут без подтверждений; в 2410 он вернулся
-    desk = Desk(journal, Settings(limit_min=240, camera_after_min=30))
+    # отказа камеры на это хватает 15 минут без подтверждений; в 2410 он вернулся. Предел без
+    # ввода, 120 минут, далеко
+    desk = Desk(journal, Settings(limit_min=240, camera_after_min=30, no_input_limit_min=120))
     desk.type_until(600)
     desk.be_still_until(2405, camera=UNAVAILABLE)
     desk.type_until(2410)
@@ -969,7 +982,7 @@ def test_pause_closes_window_and_sitting_starts_from_zero_after_pause_expires(
     ]
 
 
-def test_leaving_after_manual_resume_does_not_mark_reminder_given_before_pause(
+def test_leaving_after_manual_resume_does_not_mark_reminder_given_before_pause_as_stood(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange: предупреждение в 1800 осталось без реакции, потом пауза без срока
@@ -1124,7 +1137,7 @@ def test_evening_question_stays_unanswered_until_end_of_local_day(journal: Journ
     assert (before_midnight, at_midnight) == (True, False)
 
 
-def test_question_disabled_in_settings_is_not_unanswered_until_enabled_again(
+def test_status_shows_unanswered_question_only_while_it_is_enabled_in_settings(
     journal: Journal,
 ) -> None:
     # arrange
