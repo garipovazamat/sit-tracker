@@ -36,7 +36,7 @@ class Camera:
 
 
 def list_cameras(sys_dir: Path = Path("/sys/class/video4linux")) -> list[Camera]:
-    """Камеры компьютера по порядку узлов; служебные узлы тех же камер не входят."""
+    """Камеры компьютера по порядку узлов; узлы, с которых не снимаются кадры, не входят."""
     nodes = [
         node for node in sys_dir.glob("video[0-9]*") if (node / "index").read_text().strip() == "0"
     ]

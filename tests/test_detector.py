@@ -20,8 +20,9 @@ needs_models = pytest.mark.skipif(
     reason=f"в {MODELS} нет моделей распознавания; их папку задаёт SIT_TRACKER_MODELS",
 )
 
-# Ожидаемая уверенность для фигуры посчитана расшифровкой nanodet.py из OpenCV Zoo,
-# для лица — напрямую cv2.FaceDetectorYN; допуск оставлен на способ сжатия кадра.
+# Ожидаемая уверенность для фигуры посчитана расшифровкой nanodet.py из OpenCV Zoo, для лица —
+# напрямую cv2.FaceDetectorYN. Допуск 0.03: она немного зависит от того, каким способом кадр
+# уменьшен до размера, который принимает модель.
 
 
 def load_image(name: str) -> MatLike:
@@ -32,13 +33,13 @@ def load_image(name: str) -> MatLike:
 
 @needs_models
 def test_person_facing_the_camera_is_found_by_face() -> None:
-    # arrange: фигуру на этом снимке модель оценивает только в 0.45
+    # arrange
     frame = load_image("astronaut.png")
 
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert
+    # assert: 0.94 — оценка лица; если бы искали только фигуру, человек тоже нашёлся бы, но с 0.45
     assert answer == (True, pytest.approx(0.94, abs=0.03))
 
 
@@ -47,6 +48,8 @@ def test_person_facing_the_camera_is_found_by_face() -> None:
     ("light", "confidence"),
     [
         pytest.param(1.0, 0.49, id="normal_light"),
+        # На затемнённом снимке эта модель увереннее. Случай ловит перепутанный порядок цветов
+        # при нормировке: было бы 0.48, а при обычном свете разница не видна.
         pytest.param(0.15, 0.58, id="dim_light"),
     ],
 )
@@ -74,8 +77,9 @@ def test_picture_without_people_has_no_person() -> None:
 
 
 @needs_models
-def test_small_figure_in_the_background_is_not_a_person() -> None:
-    # arrange: человек ростом 25% кадра; модели видят и лицо (0.76), и фигуру (0.53)
+def test_too_small_person_is_not_counted() -> None:
+    # arrange: человек ростом 25% кадра. Модели находят и лицо (0.76), и фигуру (0.53), но лицо
+    # ниже 10% кадра, а фигура ниже 35%: такие находки отбрасываются
     frame = np.full((480, 640, 3), 128, np.uint8)
     frame[360:480, 500:620] = cv2.resize(
         load_image("astronaut.png"), (120, 120), interpolation=cv2.INTER_AREA
@@ -84,13 +88,13 @@ def test_small_figure_in_the_background_is_not_a_person() -> None:
     # act
     answer = PersonDetector(MODELS).find(frame)
 
-    # assert
+    # assert: 0.03 — лучшая оценка среди оставшихся, достаточно крупных рамок
     assert answer == (False, pytest.approx(0.03, abs=0.03))
 
 
 @needs_models
-def test_corrupted_model_is_refused(tmp_path: Path) -> None:
-    # arrange
+def test_corrupted_face_model_is_refused(tmp_path: Path) -> None:
+    # arrange: модель фигуры исправна
     (tmp_path / FACE.file).write_bytes(b"garbage")
     shutil.copy(MODELS / PERSON.file, tmp_path)
 
@@ -100,8 +104,8 @@ def test_corrupted_model_is_refused(tmp_path: Path) -> None:
 
 
 @needs_models
-def test_folder_with_only_one_of_two_models_is_refused(tmp_path: Path) -> None:
-    # arrange: скачивание прервали после первой модели
+def test_missing_figure_model_is_refused(tmp_path: Path) -> None:
+    # arrange: скачивание прервали после модели лица
     shutil.copy(MODELS / FACE.file, tmp_path)
 
     # act, assert

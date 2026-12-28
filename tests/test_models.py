@@ -5,19 +5,26 @@ import http.client
 import io
 import urllib.error
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
 from sit_tracker.models import Model, ModelError, fetch, verified
 
 
-def dropped_response(error: Exception) -> MagicMock:
-    """Ответ сервера, чтение которого обрывается ошибкой error."""
-    response = MagicMock()
-    response.__enter__.return_value = response
-    response.read.side_effect = error
-    return response
+class BrokenResponse(io.RawIOBase):
+    """Ответ сервера, который передаёт начало файла received, а затем обрывается ошибкой error."""
+
+    def __init__(self, received: bytes, error: Exception) -> None:
+        self._read_part = Mock(side_effect=[received, error])
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: memoryview) -> int:
+        part = self._read_part()
+        buffer[: len(part)] = part
+        return len(part)
 
 
 def test_downloaded_model_is_saved_under_its_name(tmp_path: Path) -> None:
@@ -38,8 +45,9 @@ def test_downloaded_model_is_saved_under_its_name(tmp_path: Path) -> None:
     assert path.read_bytes() == b"weights"
     assert list(folder.iterdir()) == [path]
     assert verified(model, folder) == path
-    # timeout: скачивание с зависшим сервером не ждёт вечно
     assert opener.mock_calls == [call("https://example.test/models/tiny.onnx", timeout=ANY)]
+    # С timeout=None скачивание с зависшего сервера ждало бы вечно.
+    assert opener.call_args.kwargs["timeout"] > 0
 
 
 def test_download_with_wrong_checksum_leaves_nothing(tmp_path: Path) -> None:
@@ -67,11 +75,11 @@ def test_download_with_wrong_checksum_leaves_nothing(tmp_path: Path) -> None:
             id="no_network",
         ),
         pytest.param(
-            Mock(return_value=dropped_response(ConnectionResetError(104, "reset by peer"))),
+            Mock(return_value=BrokenResponse(b"wei", ConnectionResetError(104, "reset by peer"))),
             id="connection_reset",
         ),
         pytest.param(
-            Mock(return_value=dropped_response(http.client.IncompleteRead(b"wei", 4))),
+            Mock(return_value=BrokenResponse(b"wei", http.client.IncompleteRead(b"wei", 4))),
             id="server_closed_early",
         ),
     ],
@@ -93,9 +101,8 @@ def test_failed_download_leaves_nothing(tmp_path: Path, opener: Mock) -> None:
 
 
 def test_model_that_cannot_be_written_is_a_model_error(tmp_path: Path) -> None:
-    # arrange: в папку нельзя писать
-    folder = tmp_path / "models"
-    folder.mkdir(mode=0o500)
+    # arrange: на месте файла модели лежит папка
+    (tmp_path / "tiny.onnx").mkdir()
     model = Model(
         file="tiny.onnx",
         url="https://example.test/models/tiny.onnx",
@@ -105,10 +112,10 @@ def test_model_that_cannot_be_written_is_a_model_error(tmp_path: Path) -> None:
 
     # act, assert
     with pytest.raises(ModelError):
-        fetch(model, folder, opener=opener)
+        fetch(model, tmp_path, opener=opener)
 
 
-def test_missing_or_different_file_is_not_a_model(tmp_path: Path) -> None:
+def test_missing_file_or_file_with_wrong_checksum_is_not_a_model(tmp_path: Path) -> None:
     # arrange
     (tmp_path / "corrupted.onnx").write_bytes(b"garbage")
     corrupted = Model(
