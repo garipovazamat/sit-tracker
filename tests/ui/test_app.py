@@ -235,7 +235,7 @@ def test_mode_chosen_in_menu_acts_at_once_and_is_saved(open_desk: OpenDesk) -> N
 
 def test_pause_and_resume_in_menu_reach_journal(open_desk: OpenDesk) -> None:
     # arrange
-    desk = open_desk(Settings())
+    desk = open_desk(Settings(), start=0)
     desk.type_for(30)
 
     # act
@@ -297,6 +297,7 @@ def test_check_by_button_during_periodic_check_gets_its_own_answer_with_frame(
     # arrange
     desk = open_desk(
         Settings(camera="Trust Webcam", camera_after_min=2),
+        start=0,
         cameras=[Camera("Trust Webcam", "/dev/video0"), Camera("HP Webcam", "/dev/video2")],
     )
     desk.be_still_for(120)
@@ -433,7 +434,7 @@ def test_exit_ends_period_and_leaves_open_reminder_without_reaction(
     open_desk: OpenDesk, qapp: QApplication
 ) -> None:
     # arrange
-    desk = open_desk(Settings(mode=Mode.HARD, limit_min=1))
+    desk = open_desk(Settings(mode=Mode.HARD, limit_min=1), start=0)
     desk.type_for(60)
     too_late = QTimer(singleShot=True, interval=5000)
     too_late.timeout.connect(partial(qapp.exit, 1))
@@ -563,7 +564,7 @@ def test_without_models_fault_is_on_icon_at_once_and_setup_is_advised(open_desk:
 
 def test_check_without_models_answers_and_advises_setup_again(open_desk: OpenDesk) -> None:
     # arrange
-    desk = open_desk(Settings(camera_after_min=2), camera=None)
+    desk = open_desk(Settings(camera_after_min=2), start=0, camera=None)
     desk.choose("Настройки…")
     window = find_window(SettingsWindow)
 

@@ -59,6 +59,7 @@ application = QApplication(["sit-tracker"])
 QTimer.singleShot(0, leave_during_check)
 sys.exit(program.launch(application))
 """
+"""Программа, в которой человек выбирает «Выход», пока камера висит на проверке по кнопке."""
 
 
 class Desktop:
