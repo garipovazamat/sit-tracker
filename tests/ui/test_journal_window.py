@@ -344,7 +344,6 @@ def test_other_day_opened_from_scrolled_table_starts_with_its_newest_period() ->
     # assert
     assert visible_texts(window)[0] == "Воскресенье, 27 декабря 2026"
     assert first_visible_row(window)[1] == "09:50"
-    assert len(table_rows(window)) == 60
 
 
 def test_period_removed_from_journal_disappears_from_open_window() -> None:

@@ -50,6 +50,7 @@ def test_icon_is_not_redrawn_while_it_looks_the_same() -> None:
     ("minutes", "limit_min", "fault"),
     [
         pytest.param(11, 30, False, id="number"),
+        # Порог достигнут: число то же, но иконка из зелёной стала красной.
         pytest.param(10, 10, False, id="color"),
         pytest.param(10, 30, True, id="fault_badge"),
     ],
@@ -69,7 +70,7 @@ def test_icon_is_redrawn_when_its_number_or_color_or_fault_badge_changes(
     assert tray.icon().cacheKey() != before
 
 
-def test_menu_is_current_state_and_totals_of_today_and_then_items_in_order() -> None:
+def test_menu_shows_state_and_totals_of_today_above_items() -> None:
     # arrange
     tray = Tray()
     tray.show_status(make_status(state=AWAY, today_s=300, stood=2))

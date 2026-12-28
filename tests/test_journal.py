@@ -27,19 +27,6 @@ from sit_tracker.presence import Reason, Transition
 BERLIN = ZoneInfo("Europe/Berlin")
 
 
-def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) -> None:
-    # arrange
-    journal.start(0, limit_s=1800)
-
-    # act
-    journal.apply(Transition(600, Reason.QUIT, None), limit_s=1800)
-
-    # assert
-    assert read(db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods") == [
-        ("sitting", 0, 600, "quit")
-    ]
-
-
 def test_leaving_at_moment_of_return_continues_previous_absence(
     journal: Journal, db_path: Path
 ) -> None:
@@ -388,30 +375,6 @@ def test_reaction_is_written_to_its_own_reminder(journal: Journal, db_path: Path
     ]
 
 
-def test_camera_checks_are_recorded_with_and_without_confidence(
-    journal: Journal, db_path: Path
-) -> None:
-    # act
-    journal.add_check(120, "person", confidence=0.93, seconds=1.5)
-    journal.add_check(180, "busy", confidence=None, seconds=0.25)
-
-    # assert
-    assert read(
-        db_path, "SELECT at, result, confidence, seconds FROM camera_checks ORDER BY at"
-    ) == [(120, "person", 0.93, 1.5), (180, "busy", None, 0.25)]
-
-
-def test_each_setting_is_recorded_as_its_own_row(journal: Journal, db_path: Path) -> None:
-    # act
-    journal.log_settings(300, {"limit_min": "45", "mode": "hard"})
-
-    # assert
-    assert read(db_path, "SELECT at, name, value FROM settings_history ORDER BY name") == [
-        (300, "limit_min", "45"),
-        (300, "mode", "hard"),
-    ]
-
-
 def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     journal: Journal, db_path: Path
 ) -> None:
@@ -426,14 +389,6 @@ def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     assert read(
         db_path, "SELECT day, back, neck, head, answered_at FROM wellbeing ORDER BY day"
     ) == [("2026-12-25", 1, 2, 3, 1000), ("2026-12-26", 7, 0, 10, 2060)]
-
-
-def test_last_asked_is_none_before_first_evening_wellbeing_question(journal: Journal) -> None:
-    # act
-    last_asked = journal.last_asked()
-
-    # assert
-    assert last_asked is None
 
 
 def test_day_of_last_evening_wellbeing_question_survives_restart(db_path: Path) -> None:

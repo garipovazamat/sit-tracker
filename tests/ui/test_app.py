@@ -550,7 +550,7 @@ def test_open_journal_window_updates_current_sitting_and_its_excess_over_limit(
     assert table_rows(window) == [["Сидит", "12:00", "сейчас", "2 мин", "1 мин", ""]]
 
 
-def test_journal_window_says_journal_is_behind_and_is_not_updated_from_incomplete_one(
+def test_journal_window_keeps_last_read_periods_until_missed_records_are_written(
     open_desk: OpenDesk,
 ) -> None:
     # arrange
@@ -568,7 +568,8 @@ def test_journal_window_says_journal_is_behind_and_is_not_updated_from_incomplet
         other_program.execute("ROLLBACK")
     desk.type_for(5)
 
-    # assert: остаётся прочитанное до блокировки; по журналу без паузы сидение длилось бы уже 2 мин
+    # assert: остаётся прочитанное до блокировки; по журналу без паузы сидение длилось бы уже
+    # 2 мин. Подпись одна на два случая: журнал не читается или в него ещё не всё записано
     assert locked == (
         "Журнал сейчас не читается, новых записей здесь пока нет",
         [["Сидит", "12:00", "сейчас", "1 мин", "", ""]],

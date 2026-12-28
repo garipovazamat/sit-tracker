@@ -144,7 +144,7 @@ def test_each_duration_field_has_limits_of_its_setting() -> None:
     # act
     window = SettingsWindow(Settings(), cameras=[])
 
-    # assert: у каждого поля свои границы; значение за ними из файла настроек не прочиталось бы
+    # assert
     assert {
         label: (field(window, label).minimum(), field(window, label).maximum())
         for label in (

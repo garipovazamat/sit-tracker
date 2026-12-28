@@ -228,7 +228,12 @@ def test_reminders_start_over_after_return(journal: Journal) -> None:
     desk = Desk(
         journal,
         Settings(
-            limit_min=30, repeat_min=5, camera_after_min=2, confirm_min=1, mode=Mode.ESCALATING
+            limit_min=30,
+            repeat_min=5,
+            camera_after_min=2,
+            confirm_min=1,
+            mode=Mode.ESCALATING,
+            sound_enabled=True,
         ),
     )
     desk.type_until(1800)
@@ -238,7 +243,7 @@ def test_reminders_start_over_after_return(journal: Journal) -> None:
     # act: вернулся в 2405 и сидит ещё 30 минут
     desk.type_until(2405 + 1800)
 
-    # assert
+    # assert: если бы счёт продолжился, второе предупреждение было бы со звуком
     assert state_before_return is AWAY
     assert desk.view.shown == [Notification(30, sound=False), Notification(30, sound=False)]
 
@@ -396,8 +401,8 @@ def test_late_answer_of_hung_camera_is_not_presence_but_allows_next_check(
     desk.answer(PERSON)
     desk.poll_until(1500)
 
-    # assert: следующая просьба трекера, в 915, уже выполнена; уход через 15 минут после
-    # последнего ввода в 600, а не после опоздавшего ответа
+    # assert: в 915 новая проверка началась, но тоже осталась без ответа, поэтому уход через
+    # 15 минут после последнего ввода в 600, а не после опоздавшего ответа
     assert desk.checks_requested == [720, 915]
     assert read_periods(db_path) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
 
@@ -677,7 +682,7 @@ def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) 
 
 
 def test_evening_question_is_asked_once_a_day_across_restarts(journal: Journal) -> None:
-    # arrange
+    # arrange: перезапуск здесь — новый контроллер на том же открытом журнале
     settings = Settings(evening_enabled=True, evening_time="18:30")
     first = Desk(journal, settings, start=moscow(26, 18, 25))
     first.type_until(moscow(26, 18, 35))

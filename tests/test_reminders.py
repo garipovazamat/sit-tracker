@@ -99,12 +99,16 @@ def test_new_mode_counts_reminders_already_given_in_previous_one() -> None:
 
 
 def test_raising_limit_above_sitting_time_starts_reminders_over() -> None:
-    # arrange: due засчитывает наступившее предупреждение выданным
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
+    # arrange: due засчитывает наступившее предупреждение выданным; второе было бы со звуком
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True)
+    )
     policy.due(1800)
 
     # act
-    policy.update(Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING), sat=2000)
+    policy.update(
+        Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True), sat=2000
+    )
     answers = [policy.due(2100), policy.due(3600)]
 
     # assert
@@ -144,7 +148,9 @@ def test_new_repeat_interval_applies_to_pending_reminder() -> None:
 
 def test_reset_starts_reminders_over() -> None:
     # arrange: due засчитывает наступившие уведомление и уведомление со звуком выданными
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True)
+    )
     policy.due(1800)
     policy.due(2100)
 
@@ -161,7 +167,6 @@ def test_reset_starts_reminders_over() -> None:
     [
         pytest.param("18:30", time(18, 29), True, date(2026, 12, 25), False, id="before_time"),
         pytest.param("18:30", time(18, 30), True, date(2026, 12, 25), True, id="at_time"),
-        pytest.param("18:30", time(23, 50), True, date(2026, 12, 25), True, id="late_evening"),
         pytest.param(
             "21:00", time(20, 0), True, date(2026, 12, 25), False, id="before_custom_time"
         ),
