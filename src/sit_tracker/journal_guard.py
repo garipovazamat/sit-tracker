@@ -47,6 +47,8 @@ class JournalGuard:
                 self._write_failed = True
                 return
             self._unwritten.popleft()
+        if self._write_failed:
+            log.info("Журнал снова доступен, отложенное записано")
         self._write_failed = False
 
     def read[**P, T](

@@ -18,8 +18,11 @@ from sit_tracker.system import Clock
 
 log = logging.getLogger(__name__)
 
-_CHECK_TIMEOUT_S = 15
-"""Через сколько секунд без ответа проверка камерой считается зависшей."""
+_HUNG_AFTER_POLLS = 3
+"""Через сколько опросов без ответа проверка камерой считается зависшей: это 15 секунд.
+
+Считаются опросы, а не время: сон компьютера посреди проверки — не зависание.
+"""
 _IDLE_UNKNOWN_FAULT_S = 60
 """Сколько секунд время без ввода может быть неизвестно, прежде чем это станет неисправностью."""
 _ALIVE_EVERY_S = 60
@@ -69,8 +72,12 @@ class _RunningCheck:
     """Проверка камерой, ответа на которую ещё нет."""
 
     started_at: float
-    hung: bool = False
-    """Ответ не пришёл вовремя, и ждать его перестали."""
+    polls: int = 0
+    """Сколько опросов прошло без ответа."""
+
+    @property
+    def hung(self) -> bool:
+        return self.polls >= _HUNG_AFTER_POLLS
 
 
 class _Reminder:
@@ -219,10 +226,11 @@ class Controller:
     def _use_camera(self, now: float) -> None:
         """Начинает проверку камерой, если она нужна; идёт не больше одной проверки."""
         check = self._check
-        if check is not None and not check.hung and now - check.started_at >= _CHECK_TIMEOUT_S:
-            log.warning("Камера не отвечает")
-            check.hung = True
-            self._record_check(check, Check.UNAVAILABLE, None, now - check.started_at)
+        if check is not None:
+            check.polls += 1
+            if check.polls == _HUNG_AFTER_POLLS:
+                log.warning("Камера не отвечает")
+                self._record_check(check, Check.UNAVAILABLE, None, now - check.started_at)
         if not self._tracker.wants_camera(now):
             return
         if check is None:
