@@ -89,10 +89,10 @@ def test_today_text_has_full_hours_and_minutes_and_right_word_form_after_number(
 @pytest.mark.parametrize(
     ("minutes", "text"),
     [
-        pytest.param(40, "Вы сидите 40 минут. Встаньте", id="40"),
-        pytest.param(31, "Вы сидите 31 минуту. Встаньте", id="31"),
-        pytest.param(32, "Вы сидите 32 минуты. Встаньте", id="32"),
-        pytest.param(111, "Вы сидите 111 минут. Встаньте", id="111"),
+        pytest.param(40, "Вы сидите 40 минут. Встаньте", id="many"),
+        pytest.param(31, "Вы сидите 31 минуту. Встаньте", id="ends_with_1"),
+        pytest.param(32, "Вы сидите 32 минуты. Встаньте", id="ends_with_2"),
+        pytest.param(111, "Вы сидите 111 минут. Встаньте", id="ends_with_11"),
     ],
 )
 def test_reminder_text_has_right_word_form_after_number(minutes: int, text: str) -> None:

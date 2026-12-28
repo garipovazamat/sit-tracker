@@ -1,6 +1,6 @@
 """Окно настроек: поля, сохранение без потерь и проверка камеры.
 
-Язык системы в тестах английский, а числа в окне всё равно пишутся с запятой.
+Язык системы здесь английский (ui/conftest.py), а числа в окне всё равно пишутся с запятой.
 """
 
 import numpy as np
@@ -139,7 +139,7 @@ def test_each_duration_field_has_limits_of_its_setting() -> None:
     # act
     window = SettingsWindow(Settings(), cameras=[])
 
-    # assert
+    # assert: другие значения Settings не принимает
     assert {
         label: (field(window, label).minimum(), field(window, label).maximum())
         for label in (
@@ -165,7 +165,6 @@ def test_each_duration_field_has_limits_of_its_setting() -> None:
     [
         pytest.param("2,5", 2.5, id="comma"),
         pytest.param("2.5", 2.5, id="dot"),
-        pytest.param("0,5", 1, id="below_minimum_of_1"),
     ],
 )
 def test_typed_number_is_saved(typed: str, limit_min: float) -> None:
@@ -183,6 +182,23 @@ def test_typed_number_is_saved(typed: str, limit_min: float) -> None:
 
     # assert
     assert saved == [Settings(limit_min=limit_min)]
+
+
+def test_typed_number_below_minimum_is_replaced_with_minimum() -> None:
+    # arrange
+    window = SettingsWindow(Settings(limit_min=30), cameras=[])
+    saved: list[Settings] = []
+    window.saved.connect(saved.append)
+    window.show()
+    limit = field(window, "Предупреждать после")
+
+    # act: порог не бывает меньше 1 минуты
+    limit.selectAll()
+    QTest.keyClicks(limit, "0,5")
+    click(window, "Сохранить")
+
+    # assert
+    assert saved == [Settings(limit_min=1)]
 
 
 def test_cancelled_changes_are_not_saved() -> None:
@@ -237,7 +253,7 @@ def test_camera_chosen_in_field_is_checked_and_button_is_blocked_until_answer() 
     field(window, "Камера").setCurrentText("Trust Webcam")
     click(window, "Проверить камеру")
 
-    # assert
+    # assert: None — «Первая рабочая»
     assert asked == [None, "Trust Webcam"]
     assert enabled_before_answer is False
     assert enabled_after_answer is True
@@ -297,15 +313,19 @@ def test_frame_that_comes_after_window_closed_is_not_kept() -> None:
     assert shown_frame(window).pixmap().isNull()
 
 
-def test_answer_without_frame_removes_previous_frame() -> None:
+def test_new_answer_replaces_text_and_frame_of_previous_one() -> None:
     # arrange
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
     window = SettingsWindow(Settings(), cameras=[])
     window.show()
     window.show_check(CheckResult(Check.PERSON, confidence=0.9, seconds=1.2, frame=frame))
+    before = label_texts(window)
 
     # act
     window.show_check(CheckResult(Check.BUSY, confidence=None, seconds=0.1, frame=None))
 
     # assert
+    assert "Вижу человека (1,2 с)" in before
+    assert "Вижу человека (1,2 с)" not in label_texts(window)
+    assert "Камера занята другой программой (0,1 с)" in label_texts(window)
     assert shown_frame(window).pixmap().isNull()

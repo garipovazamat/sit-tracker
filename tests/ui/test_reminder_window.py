@@ -10,7 +10,7 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from sit_tracker.ui.reminder_window import ReminderWindow
-from ui_common import click, label_texts
+from ui_common import button, click, label_texts
 
 
 class Monitors:
@@ -109,6 +109,22 @@ def test_fullscreen_reminder_covers_every_monitor(monitors: Monitors) -> None:
     assert label_texts(right) == ["Вы сидите 40 минут. Встаньте"]
 
 
+def test_reminder_opened_again_shows_new_duration_and_new_snooze_time(monitors: Monitors) -> None:
+    # arrange
+    QCursor.setPos(monitors.left.geometry().center())
+    reminder = ReminderWindow()
+    reminder.open(40, fullscreen=False, repeat_min=5)
+    reminder.close()
+
+    # act
+    reminder.open(50, fullscreen=False, repeat_min=10)
+
+    # assert
+    window = window_on(monitors.left)
+    assert label_texts(window) == ["Вы сидите 50 минут. Встаньте"]
+    assert button(window, "Ещё 10 минут").isVisible()
+
+
 def test_reminder_closed_by_program_frees_every_monitor_and_is_not_snoozed(
     monitors: Monitors,
 ) -> None:
@@ -125,7 +141,7 @@ def test_reminder_closed_by_program_frees_every_monitor_and_is_not_snoozed(
     assert snoozed.count() == 0
 
 
-def test_closing_one_window_by_system_snoozes_once_and_frees_every_monitor(
+def test_window_closed_by_user_without_button_snoozes_once_and_frees_every_monitor(
     monitors: Monitors,
 ) -> None:
     # arrange
@@ -133,7 +149,7 @@ def test_closing_one_window_by_system_snoozes_once_and_frees_every_monitor(
     snoozed = QSignalSpy(reminder.snoozed)
     reminder.open(40, fullscreen=True, repeat_min=5)
 
-    # act
+    # act: человек закрывает одно из окон средствами рабочего стола
     window_on(monitors.right).close()
 
     # assert
@@ -141,7 +157,9 @@ def test_closing_one_window_by_system_snoozes_once_and_frees_every_monitor(
     assert [window_on(monitors.left), window_on(monitors.right)] == [None, None]
 
 
-def test_open_fullscreen_reminder_covers_connected_monitor(monitors: Monitors) -> None:
+def test_monitor_connected_while_fullscreen_reminder_is_open_is_covered_too(
+    monitors: Monitors,
+) -> None:
     # arrange
     monitors.disconnect(monitors.right)
     reminder = ReminderWindow()
@@ -156,7 +174,9 @@ def test_open_fullscreen_reminder_covers_connected_monitor(monitors: Monitors) -
     assert window_on(monitors.right).geometry() == QRect(1920, 0, 1280, 1024)
 
 
-def test_open_fullscreen_reminder_leaves_only_disconnected_monitor(monitors: Monitors) -> None:
+def test_reminder_stays_on_other_monitor_and_is_not_snoozed_when_one_is_disconnected(
+    monitors: Monitors,
+) -> None:
     # arrange
     reminder = ReminderWindow()
     snoozed = QSignalSpy(reminder.snoozed)
@@ -165,7 +185,7 @@ def test_open_fullscreen_reminder_leaves_only_disconnected_monitor(monitors: Mon
     # act
     monitors.disconnect(monitors.right)
 
-    # assert: предупреждение продолжается, человек его не откладывал
+    # assert
     assert window_on(monitors.right) is None
     assert window_on(monitors.left).geometry() == QRect(0, 0, 1920, 1080)
     assert snoozed.count() == 0

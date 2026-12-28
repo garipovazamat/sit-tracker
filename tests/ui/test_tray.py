@@ -19,11 +19,6 @@ def menu_item(tray: Tray, text: str) -> QAction:
     return {item.text(): item for item in tray.contextMenu().findChildren(QAction)}[text]
 
 
-def menu_items(tray: Tray) -> list[tuple[str, bool]]:
-    """Подписи пунктов меню по порядку и видны ли они."""
-    return [(item.text(), item.isVisible()) for item in tray.contextMenu().actions()]
-
-
 def record_signals(tray: Tray) -> list[tuple[Any, ...]]:
     """Список, в который попадают все сигналы меню: имя и значение, если оно есть."""
     signals: list[tuple[Any, ...]] = []
@@ -36,21 +31,63 @@ def record_signals(tray: Tray) -> list[tuple[Any, ...]]:
     return signals
 
 
-def test_icon_is_redrawn_only_when_it_looks_different() -> None:
+def test_icon_is_not_redrawn_while_it_looks_the_same() -> None:
     # arrange
     tray = Tray()
-    tray.show_status(make_status(minutes=10, limit_min=30, today_s=600))
-    first = tray.icon().cacheKey()
+    tray.show_status(make_status(state=SITTING, minutes=10, limit_min=30, today_s=600))
+    before = tray.icon().cacheKey()
 
     # act
-    tray.show_status(make_status(minutes=10, limit_min=30, today_s=605))
-    five_seconds_later = tray.icon().cacheKey()
-    tray.show_status(make_status(minutes=11, limit_min=30, today_s=660))
-    minute_later = tray.icon().cacheKey()
+    tray.show_status(make_status(state=SITTING, minutes=10, limit_min=30, today_s=605))
 
     # assert
-    assert five_seconds_later == first
-    assert minute_later != first
+    assert tray.icon().cacheKey() == before
+
+
+@pytest.mark.parametrize(
+    ("minutes", "limit_min", "fault"),
+    [
+        pytest.param(11, 30, False, id="number"),
+        pytest.param(10, 10, False, id="color"),
+        pytest.param(10, 30, True, id="fault_badge"),
+    ],
+)
+def test_icon_is_redrawn_when_its_number_or_color_or_fault_badge_changes(
+    minutes: int, limit_min: float, fault: bool
+) -> None:
+    # arrange: зелёное число 10 без знака неисправности
+    tray = Tray()
+    tray.show_status(make_status(state=SITTING, minutes=10, limit_min=30, fault=False))
+    before = tray.icon().cacheKey()
+
+    # act
+    tray.show_status(make_status(state=SITTING, minutes=minutes, limit_min=limit_min, fault=fault))
+
+    # assert
+    assert tray.icon().cacheKey() != before
+
+
+def test_menu_is_current_totals_of_today_and_then_items_in_order() -> None:
+    # arrange
+    tray = Tray()
+    tray.show_status(make_status(today_s=300, stood=2))
+
+    # act
+    tray.show_status(make_status(today_s=15000, stood=6))
+
+    # assert
+    assert [item.text() for item in tray.contextMenu().actions()] == [
+        "Сегодня: 4 ч 10 мин, вставали 6 раз",
+        "Режим:",
+        "Мягко",
+        "По нарастающей",
+        "Жёстко",
+        "Пауза",
+        "Продолжить",
+        "Настройки…",
+        "Выгрузить в CSV…",
+        "Выход",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -66,24 +103,14 @@ def test_menu_offers_resume_while_paused_and_pause_in_other_states(
 ) -> None:
     # arrange
     tray = Tray()
-    tray.show_status(make_status(state=before, today_s=300, stood=2))
+    tray.show_status(make_status(state=before))
 
     # act
-    tray.show_status(make_status(state=now, today_s=15000, stood=6))
+    tray.show_status(make_status(state=now))
 
     # assert
-    assert menu_items(tray) == [
-        ("Сегодня: 4 ч 10 мин, вставали 6 раз", True),
-        ("Режим:", True),
-        ("Мягко", True),
-        ("По нарастающей", True),
-        ("Жёстко", True),
-        ("Пауза", pause_offered),
-        ("Продолжить", resume_offered),
-        ("Настройки…", True),
-        ("Выгрузить в CSV…", True),
-        ("Выход", True),
-    ]
+    assert menu_item(tray, "Пауза").isVisible() is pause_offered
+    assert menu_item(tray, "Продолжить").isVisible() is resume_offered
 
 
 def test_status_update_marks_current_mode_and_gives_no_signals() -> None:
