@@ -66,6 +66,8 @@ class Reason(StrEnum):
     """Пауза кончилась."""
     QUIT = "quit"
     """Программа закрыта."""
+    CRASH = "crash"
+    """Программа завершилась аварийно."""
 
 
 @dataclass(frozen=True)
