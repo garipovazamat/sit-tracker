@@ -83,7 +83,6 @@ class JournalWindow(QDialog):
         layout.addWidget(self._unreadable)
         layout.addWidget(self._empty, stretch=1)
         layout.addWidget(self._table, stretch=1)
-        self._table.setFocus()
         self.resize(760, 480)
         self.refresh()
 
