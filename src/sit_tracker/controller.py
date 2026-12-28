@@ -267,7 +267,7 @@ class Controller:
                     confidence=None,
                     seconds=now - check.started_at,
                 )
-        if not self._tracker.wants_camera(now):
+        if not (self._tracker.wants_camera(now) or self._reminder_needs_check(now)):
             return
         if check is None:
             self._check = _RunningCheck(now)
@@ -296,10 +296,15 @@ class Controller:
     def _refresh_view(self, now: float) -> None:
         """Показывает состояние, а если пора — предупреждение и вечерний вопрос."""
         present = self._tracker.state is State.SITTING and not self._tracker.confirming
-        if present and not self._tracker.window_open:
+        if present and not self._tracker.window_open and not self._reminder_needs_check(now):
             self._remind(now)
         self._ask_evening(now, present)
         self._show_status(now)
+
+    def _reminder_needs_check(self, now: float) -> bool:
+        """Ждёт ли наступившее предупреждение проверки камерой."""
+        sat_s = self._tracker.sitting_seconds(now)
+        return self._policy.is_due(sat_s) and self._tracker.needs_check_before_reminder(now)
 
     def _remind(self, now: float) -> None:
         """Предупреждает о долгом сидении, если предупреждение наступило."""

@@ -8,10 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-_ZOO = (
-    "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
-    "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/"
-)
 _TIMEOUT_S = 30
 """Сколько ждать ответа сервера, который молчит."""
 
@@ -26,21 +22,27 @@ class Model:
     sha256: str
 
 
-def _build_zoo_model(path: str, sha256: str) -> Model:
-    """Модель OpenCV Zoo по пути в его папке models; имя файла — последняя часть пути."""
-    return Model(file=path.rsplit("/", 1)[-1], url=_ZOO + path, sha256=sha256)
-
-
-FACE = _build_zoo_model(
-    "face_detection_yunet/face_detection_yunet_2023mar.onnx",
-    "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+FACE = Model(
+    file="face_detection_yunet_2023mar.onnx",
+    url=(
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
+        "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/"
+        "face_detection_yunet_2023mar.onnx"
+    ),
+    sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
 )
 """Поиск лица YuNet."""
-PERSON = _build_zoo_model(
-    "object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
-    "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186",
+PERSON = Model(
+    file="object_detection_yolox_2022nov.onnx",
+    # Страница самой OpenCV. Хранилище GitHub, где лежит модель лица, отдавало этот файл
+    # по 30 КБ/с, то есть 20 минут.
+    url=(
+        "https://huggingface.co/opencv/object_detection_yolox/resolve/"
+        "78c368f74ce73ee28fc7a1be418a598c71b58b52/object_detection_yolox_2022nov.onnx"
+    ),
+    sha256="c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
 )
-"""Поиск предметов NanoDet, среди них человек."""
+"""Поиск предметов YOLOX-S, среди них человек."""
 
 
 class ModelError(Exception):

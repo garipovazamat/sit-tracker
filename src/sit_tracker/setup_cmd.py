@@ -58,7 +58,7 @@ def prepare_computer() -> int:
 def _download_missing_models(folder: Path) -> None:
     for model in MODELS:
         if verified(model, folder) is None:
-            print(f"Скачиваю модель {model.file}…")
+            print(f"Скачиваю модель {model.file}, это может занять несколько минут…")
             fetch(model, folder)
 
 
