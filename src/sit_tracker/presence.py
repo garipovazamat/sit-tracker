@@ -158,21 +158,11 @@ class PresenceTracker:
         ещё три с шагом confirm_min / 3. Отсутствуя: раз в camera_every_min в течение
         10 минут после решения об уходе.
         """
-        every = self.settings.camera_every_min * 60
         if self.state is State.SITTING:
-            delay = _REMINDER_TRUST_S if self.window_open else self.settings.camera_after_min * 60
-            first = max(self._last_input, self.state_since) + delay
-            if self._last_check is None:
-                return now >= first
-            if self._empties:
-                return now >= self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
-            following = self._last_check + every
-            # Удачная проверка перед предупреждением не приближает обычные. После неудачной ждать
-            # их нельзя: без подтверждений человек скоро будет считаться ушедшим.
-            return now >= (following if self.fault else max(first, following))
+            return now >= self._next_check_at()
         if self.state is State.AWAY:
             since = self._changed_at if self._last_check is None else self._last_check
-            return since + every <= now <= self._search_until
+            return since + self.settings.camera_every_min * 60 <= now <= self._search_until
         return False
 
     def needs_check_before_reminder(self, now: float) -> bool:
@@ -249,6 +239,19 @@ class PresenceTracker:
         """Заканчивает паузу, срок которой вышел: человек сидит, если ввод был недавно."""
         recent = now - self._last_input < self.settings.camera_after_min * 60
         return self._change(now, Reason.RESUME, State.SITTING if recent else State.AWAY, now)
+
+    def _next_check_at(self) -> float:
+        """Срок следующей проверки по расписанию, пока человек сидит."""
+        delay = _REMINDER_TRUST_S if self.window_open else self.settings.camera_after_min * 60
+        first = max(self._last_input, self.state_since) + delay
+        if self._last_check is None:
+            return first
+        if self._empties:
+            return self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
+        following = self._last_check + self.settings.camera_every_min * 60
+        # Удачная проверка перед предупреждением не приближает обычные. После неудачной ждать их
+        # нельзя: без подтверждений человек скоро будет считаться ушедшим.
+        return following if self.fault else max(first, following)
 
     def _apply_limits(self, now: float) -> list[Transition]:
         """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""

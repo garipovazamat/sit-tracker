@@ -32,11 +32,7 @@ _NET_MARGIN = 114
 _NET_STRIDES = (8, 16, 32)
 """Шаги трёх сеток YOLOX в точках: в каждой клетке сетки одна рамка и её оценки."""
 _CELL_STRIDES = np.repeat(_NET_STRIDES, [(_NET_SIDE // stride) ** 2 for stride in _NET_STRIDES])
-"""Шаг сетки для каждой клетки; клетки всех сеток идут подряд, построчно."""
-_CELL_ROWS = np.concatenate(
-    [np.repeat(np.arange(_NET_SIDE // stride), _NET_SIDE // stride) for stride in _NET_STRIDES]
-)
-"""Номер строки в сетке для каждой клетки."""
+"""Шаг сетки для каждой клетки; клетки всех сеток идут подряд."""
 
 
 class PersonDetector:
@@ -89,16 +85,12 @@ class PersonDetector:
         square[:used_height, :used_width] = cv2.resize(frame, (used_width, used_height))
         # Модель ждёт цвета в порядке RGB.
         self._figures.setInput(cv2.dnn.blobFromImage(square, swapRB=True))
-        # Строка: x, y, ширина, высота, оценка «здесь есть предмет», оценки 80 классов; первый
-        # класс — человек.
+        # Строка на каждую клетку: x, y, логарифмы ширины и высоты рамки в шагах сетки, оценка
+        # «здесь есть предмет» и оценки 80 классов, первый из них — человек.
         cells = self._figures.forward()[0]
-        # Середина рамки отсчитана в шагах сетки от клетки, высота — логарифм числа шагов.
-        middle = (cells[:, 1] + _CELL_ROWS) * _CELL_STRIDES
-        half = np.exp(cells[:, 3]) * _CELL_STRIDES / 2
-        # Части рамки за краем кадра не считаются.
-        seen = (middle + half).clip(0, used_height) - (middle - half).clip(0, used_height)
+        heights = np.exp(cells[:, 3]) * _CELL_STRIDES
         scores = cells[:, 4] * cells[:, 5]
-        return float(scores[seen >= _FIGURE_HEIGHT * used_height].max(initial=0.0))
+        return float(scores[heights >= _FIGURE_HEIGHT * used_height].max(initial=0.0))
 
 
 def _find_model(m: Model, folder: Path) -> str:
