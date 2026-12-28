@@ -1,8 +1,16 @@
 """Заняты ли камера и микрофон другими программами."""
 
+import json
+import logging
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+_PW_DUMP_TIMEOUT_S = 2
 
 
 def device_in_use(device: str, proc: Path = Path("/proc")) -> bool:
@@ -10,7 +18,19 @@ def device_in_use(device: str, proc: Path = Path("/proc")) -> bool:
 
     Процессы других пользователей не видны.
     """
-    raise NotImplementedError
+    own = str(os.getpid())
+    return any(
+        _has_open(process, device)
+        for process in proc.iterdir()
+        if process.name.isdigit() and process.name != own
+    )
+
+
+def _has_open(process: Path, device: str) -> bool:
+    try:
+        return any(opened.readlink() == Path(device) for opened in (process / "fd").iterdir())
+    except OSError:  # процесс чужого пользователя или уже закончился
+        return False
 
 
 def mic_in_use(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> bool:
@@ -18,4 +38,15 @@ def mic_in_use(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess
 
     Если узнать не удалось, False.
     """
-    raise NotImplementedError
+    try:
+        dump = run(["pw-dump"], capture_output=True, text=True, timeout=_PW_DUMP_TIMEOUT_S)
+        return any(_is_recording_mic(item) for item in json.loads(dump.stdout))
+    except Exception:  # любой сбой чужой программы не должен мешать предупреждению
+        log.warning("Не удалось узнать, занят ли микрофон", exc_info=True)
+        return False
+
+
+def _is_recording_mic(item: dict[str, Any]) -> bool:
+    info = item.get("info") or {}
+    props = info.get("props") or {}
+    return props.get("media.class") == "Audio/Source" and info.get("state") == "running"

@@ -1,5 +1,7 @@
 """Модели распознавания: адреса, контрольные суммы и скачивание."""
 
+import hashlib
+import http.client
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +12,8 @@ _ZOO = (
     "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
     "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/"
 )
+_TIMEOUT_S = 30
+"""Сколько ждать ответа сервера, который молчит."""
 
 
 @dataclass(frozen=True)
@@ -48,11 +52,30 @@ def fetch(
 ) -> Path:
     """Скачивает модель в folder, создавая папку, и возвращает путь к файлу.
 
-    Если скачивание оборвалось или сумма не сошлась — ModelError, и в папке ничего не остаётся.
+    Если скачать не удалось или сумма не сошлась — ModelError, и в папке ничего не остаётся.
     """
-    raise NotImplementedError
+    try:
+        with opener(m.url, timeout=_TIMEOUT_S) as response:
+            content = response.read()
+    except (OSError, http.client.HTTPException) as error:
+        raise ModelError(f"Модель {m.file} не скачалась: {error}") from error
+    if not _is_intact(content, m):
+        raise ModelError(f"Контрольная сумма скачанной модели {m.file} не сошлась")
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / m.file
+    path.write_bytes(content)
+    return path
 
 
 def verified(m: Model, folder: Path) -> Path | None:
     """Путь к модели в folder, если файл есть и его сумма сходится; иначе None."""
-    raise NotImplementedError
+    path = folder / m.file
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    return path if _is_intact(content, m) else None
+
+
+def _is_intact(content: bytes, m: Model) -> bool:
+    return hashlib.sha256(content).hexdigest() == m.sha256

@@ -1,15 +1,27 @@
 """Камеры компьютера и проверка камерой, есть ли человек перед компьютером."""
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+import cv2
+import numpy as np
 from cv2.typing import MatLike
 
 from sit_tracker.media import device_in_use
 from sit_tracker.presence import Check
+
+log = logging.getLogger(__name__)
+
+_SETTLE_S = 1
+"""Сколько камера настраивает яркость после включения."""
+_SHOTS = 4
+"""Сколько кадров смотрит проверка."""
+_DARK = 12
+"""Средняя яркость кадров из 255, ниже которой человека не разглядеть."""
 
 
 @dataclass(frozen=True)
@@ -24,7 +36,15 @@ class Camera:
 
 def list_cameras(sys_dir: Path = Path("/sys/class/video4linux")) -> list[Camera]:
     """Камеры компьютера по порядку узлов; служебные узлы тех же камер не входят."""
-    raise NotImplementedError
+    nodes = [
+        node for node in sys_dir.glob("video[0-9]*") if (node / "index").read_text().strip() == "0"
+    ]
+    nodes.sort(key=lambda node: int(node.name.removeprefix("video")))
+    # драйвер обрезает длинное имя по байтам и может разрезать букву
+    return [
+        Camera((node / "name").read_text("utf-8", errors="replace").strip(), f"/dev/{node.name}")
+        for node in nodes
+    ]
 
 
 @dataclass(frozen=True)
@@ -50,7 +70,7 @@ class Capture(Protocol):
 
 def _open_v4l2(device: str) -> Capture:
     """Включает камеру; если она не открылась, её кадры не читаются."""
-    raise NotImplementedError
+    return cv2.VideoCapture(device, cv2.CAP_V4L2)
 
 
 class CameraChecker:
@@ -64,11 +84,66 @@ class CameraChecker:
         cameras: Callable[[], list[Camera]] = list_cameras,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        raise NotImplementedError
+        self._find = find
+        self._open_capture = open_capture
+        self._in_use = in_use
+        self._cameras = cameras
+        self._clock = clock
 
     def check(self, name: str | None, keep_frame: bool = False) -> CheckResult:
         """Проверяет камеру с именем name, а если такой нет или name None — первую.
 
         Исключений не бросает: проверка, которая не удалась, — тоже ответ.
         """
-        raise NotImplementedError
+        started = self._clock()
+        try:
+            check, confidence, frame = self._look(name)
+        except Exception:
+            log.exception("Проверка камерой прервана ошибкой")
+            check, confidence, frame = Check.UNAVAILABLE, None, None
+        seconds = self._clock() - started
+        return CheckResult(check, confidence, seconds, frame if keep_frame else None)
+
+    def _look(self, name: str | None) -> tuple[Check, float | None, MatLike | None]:
+        """Ответ, уверенность и кадр, по которому дан ответ."""
+        cameras = self._cameras()
+        if not cameras:
+            log.warning("Камер нет")
+            return Check.UNAVAILABLE, None, None
+        device = next((c.device for c in cameras if c.name == name), cameras[0].device)
+        if self._in_use(device):
+            return Check.BUSY, None, None
+        shots = self._shoot(device)
+        if shots is None:
+            # камеру могли занять уже после первого вопроса
+            if self._in_use(device):
+                return Check.BUSY, None, None
+            log.warning("Камера %s не даёт кадров", device)
+            return Check.UNAVAILABLE, None, None
+        if np.mean(shots) < _DARK:
+            log.warning("Кадры камеры %s слишком тёмные", device)
+            return Check.UNAVAILABLE, None, shots[-1]
+        best = 0.0
+        for shot in shots:
+            found, confidence = self._find(shot)
+            if found:
+                return Check.PERSON, confidence, shot
+            best = max(best, confidence)
+        return Check.EMPTY, best, shots[-1]
+
+    def _shoot(self, device: str) -> list[MatLike] | None:
+        """Снимает кадры после настройки яркости и выключает камеру; None — кадров нет."""
+        capture = self._open_capture(device)
+        try:
+            shots: list[MatLike] = []
+            settled = self._clock() + _SETTLE_S
+            while len(shots) < _SHOTS:
+                settling = self._clock() < settled
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    return None
+                if not settling:
+                    shots.append(frame)
+            return shots
+        finally:
+            capture.release()
