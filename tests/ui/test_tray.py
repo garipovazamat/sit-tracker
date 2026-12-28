@@ -25,7 +25,9 @@ def record_signals(tray: Tray) -> list[tuple[Any, ...]]:
     tray.mode_chosen.connect(lambda mode: signals.append(("mode", mode)))
     tray.pause_chosen.connect(lambda minutes: signals.append(("pause", minutes)))
     tray.resume_chosen.connect(lambda: signals.append(("resume",)))
+    tray.wellbeing_clicked.connect(lambda: signals.append(("wellbeing",)))
     tray.settings_clicked.connect(lambda: signals.append(("settings",)))
+    tray.journal_clicked.connect(lambda: signals.append(("journal",)))
     tray.export_clicked.connect(lambda: signals.append(("export",)))
     tray.quit_clicked.connect(lambda: signals.append(("quit",)))
     return signals
@@ -48,6 +50,7 @@ def test_icon_is_not_redrawn_while_it_looks_the_same() -> None:
     ("minutes", "limit_min", "fault"),
     [
         pytest.param(11, 30, False, id="number"),
+        # Порог достигнут: число то же, но иконка из зелёной стала красной.
         pytest.param(10, 10, False, id="color"),
         pytest.param(10, 30, True, id="fault_badge"),
     ],
@@ -67,16 +70,17 @@ def test_icon_is_redrawn_when_its_number_or_color_or_fault_badge_changes(
     assert tray.icon().cacheKey() != before
 
 
-def test_menu_is_current_totals_of_today_and_then_items_in_order() -> None:
+def test_menu_shows_state_and_totals_of_today_above_items() -> None:
     # arrange
     tray = Tray()
-    tray.show_status(make_status(today_s=300, stood=2))
+    tray.show_status(make_status(state=AWAY, today_s=300, stood=2))
 
     # act
-    tray.show_status(make_status(today_s=15000, stood=6))
+    tray.show_status(make_status(state=SITTING, minutes=23, limit_min=30, today_s=15000, stood=6))
 
-    # assert
+    # assert: actions() отдаёт и пункты, скрытые в этом состоянии
     assert [item.text() for item in tray.contextMenu().actions()] == [
+        "Сидите без перерыва: 23 мин из 30",
         "Сегодня: 4 ч 10 мин, вставали 6 раз",
         "Режим:",
         "Мягко",
@@ -84,7 +88,9 @@ def test_menu_is_current_totals_of_today_and_then_items_in_order() -> None:
         "Жёстко",
         "Пауза",
         "Продолжить",
+        "Как вы себя чувствуете?…",
         "Настройки…",
+        "Журнал…",
         "Выгрузить в CSV…",
         "Выход",
     ]
@@ -157,15 +163,17 @@ def test_clicked_mode_is_signalled(current: Mode, item: str, chosen: Mode) -> No
         pytest.param(SITTING, "1 час", ("pause", 60), id="hour"),
         pytest.param(SITTING, "До включения", ("pause", None), id="until_resumed"),
         pytest.param(PAUSED, "Продолжить", ("resume",), id="resume"),
+        pytest.param(SITTING, "Как вы себя чувствуете?…", ("wellbeing",), id="wellbeing"),
         pytest.param(SITTING, "Настройки…", ("settings",), id="settings"),
+        pytest.param(SITTING, "Журнал…", ("journal",), id="journal"),
         pytest.param(SITTING, "Выгрузить в CSV…", ("export",), id="export"),
         pytest.param(SITTING, "Выход", ("quit",), id="quit"),
     ],
 )
 def test_menu_item_gives_its_own_signal(state: State, item: str, signal: tuple[Any, ...]) -> None:
-    # arrange
+    # arrange: вечерний вопрос ждёт ответа, и его пункт тоже виден
     tray = Tray()
-    tray.show_status(make_status(state=state))
+    tray.show_status(make_status(state=state, wellbeing_unanswered=True))
     signals = record_signals(tray)
 
     # act

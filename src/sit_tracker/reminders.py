@@ -27,7 +27,8 @@ class ReminderPolicy:
     """Расписание предупреждений в пределах одного периода сидения.
 
     Первое предупреждение — при limit_min минутах сидения, следующее — через repeat_min после
-    предыдущего или после откладывания. Уровень зависит от номера предупреждения и режима.
+    предыдущего или после откладывания. Уровень зависит от номера предупреждения, режима и
+    того, включён ли звук.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -74,11 +75,14 @@ class ReminderPolicy:
     def _level(self) -> Level:
         match self._settings.mode:
             case Mode.SOFT:
-                return Level.NOTIFY
+                level = Level.SOUND
             case Mode.ESCALATING:
-                return _ESCALATION[min(self._given, len(_ESCALATION)) - 1]
+                level = _ESCALATION[min(self._given, len(_ESCALATION)) - 1]
             case Mode.HARD:
-                return Level.FULLSCREEN
+                level = Level.FULLSCREEN
+        if level is Level.SOUND and not self._settings.sound_enabled:
+            return Level.NOTIFY
+        return level
 
 
 def evening_due(

@@ -31,12 +31,33 @@ _LOCK_WAIT_S = 0.5
 """Сколько ждать, пока другая программа закончит запись: на это время замирает интерфейс."""
 
 
+_TOUCHES_DAY = "started_at < :day_end AND COALESCE(ended_at, :now) > :day_start"
+"""Условие SQL: период хотя бы частью попал в местный день из _day_bounds."""
+
+
 class SchemaTooNewError(Exception):
     """Базу создала более новая версия программы."""
 
 
+class _Period:
+    """Общее для законченного и текущего периодов."""
+
+    kind: State
+    limit_s: float
+
+    @property
+    def duration_s(self) -> float:
+        """Сколько секунд длится период."""
+        raise NotImplementedError
+
+    @property
+    def excess_s(self) -> float | None:
+        """На сколько секунд сидение превысило порог; None — это не сидение."""
+        return max(0.0, self.duration_s - self.limit_s) if self.kind is State.SITTING else None
+
+
 @dataclass(frozen=True)
-class FinishedPeriod:
+class FinishedPeriod(_Period):
     """Закрытый период; моменты в секундах Unix."""
 
     kind: State
@@ -45,6 +66,29 @@ class FinishedPeriod:
     end_reason: Reason
     limit_s: float
     """Порог предупреждения в секундах на момент конца периода; после сбоя — на момент начала."""
+
+    @property
+    def duration_s(self) -> float:
+        return self.ended_at - self.started_at
+
+
+@dataclass(frozen=True)
+class CurrentPeriod(_Period):
+    """Период, который ещё идёт; моменты в секундах Unix."""
+
+    kind: State
+    started_at: float
+    now: float
+    """Момент, на который прочитан журнал."""
+    limit_s: float
+    """Порог предупреждения в секундах на момент now."""
+
+    @property
+    def duration_s(self) -> float:
+        return self.now - self.started_at
+
+
+type Period = FinishedPeriod | CurrentPeriod
 
 
 @dataclass(frozen=True)
@@ -64,6 +108,17 @@ class DayTotals(NamedTuple):
     """Секунды сидения."""
     stood: int
     """Сколько раз человек вставал: число отсутствий, начавшихся в этот день."""
+
+
+@dataclass(frozen=True)
+class DayRecords:
+    """Записи журнала, относящиеся к одному местному дню."""
+
+    periods: list[Period]
+    """Периоды, хотя бы частью попавшие в этот день, целиком и по порядку."""
+    totals: DayTotals
+    wellbeing: WellbeingAnswer | None
+    """Ответ на вечерний вопрос этого дня; None — ответа нет."""
 
 
 class Journal:
@@ -162,23 +217,39 @@ class Journal:
     def day_totals(self, day: date, tz: tzinfo, now: float) -> DayTotals:
         """Итоги местного дня; незакрытое сидение считается до момента now."""
         sat_s, stood = self._db.execute(
-            """
+            f"""
             SELECT
               TOTAL(MIN(COALESCE(ended_at, :now), :day_end) - MAX(started_at, :day_start))
                 FILTER (WHERE kind = :sitting),
               COUNT(*) FILTER (WHERE kind = :away AND started_at >= :day_start)
             FROM periods
-            WHERE started_at < :day_end AND COALESCE(ended_at, :now) > :day_start
+            WHERE {_TOUCHES_DAY}
             """,
-            {
-                "day_start": _midnight(day, tz),
-                "day_end": _midnight(day + timedelta(days=1), tz),
-                "now": now,
-                "sitting": State.SITTING,
-                "away": State.AWAY,
-            },
+            _day_bounds(day, tz, now) | {"sitting": State.SITTING, "away": State.AWAY},
         ).fetchone()
         return DayTotals(sat_s, stood)
+
+    def day_records(self, day: date, tz: tzinfo, now: float, limit_s: float) -> DayRecords:
+        """Записи за местный день; незакрытый период длится до now, его порог — limit_s."""
+        rows = self._db.execute(
+            "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods"
+            f" WHERE {_TOUCHES_DAY} ORDER BY id",
+            _day_bounds(day, tz, now),
+        )
+        periods = [
+            CurrentPeriod(State(kind), started_at, now, limit_s)
+            if ended_at is None
+            else FinishedPeriod(State(kind), started_at, ended_at, Reason(end_reason), end_limit_s)
+            for kind, started_at, ended_at, end_reason, end_limit_s in rows
+        ]
+        return DayRecords(periods, self.day_totals(day, tz, now), self.wellbeing_answer(day))
+
+    def wellbeing_answer(self, day: date) -> WellbeingAnswer | None:
+        """Ответ на вечерний вопрос дня day; None — ответа нет."""
+        row = self._db.execute(
+            "SELECT back, neck, head FROM wellbeing WHERE day = ?", (day.isoformat(),)
+        ).fetchone()
+        return None if row is None else WellbeingAnswer(day, *row)
 
     def finished_periods(self) -> list[FinishedPeriod]:
         """Все закрытые периоды по порядку."""
@@ -254,6 +325,15 @@ def _open_database(path: Path) -> sqlite3.Connection:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(_CREATE_SCHEMA)
     return db
+
+
+def _day_bounds(day: date, tz: tzinfo, now: float) -> dict[str, float | str]:
+    """Параметры условия _TOUCHES_DAY."""
+    return {
+        "day_start": _midnight(day, tz),
+        "day_end": _midnight(day + timedelta(days=1), tz),
+        "now": now,
+    }
 
 
 def _midnight(day: date, tz: tzinfo) -> float:

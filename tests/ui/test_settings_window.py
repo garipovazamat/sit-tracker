@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QTime
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QLabel, QTimeEdit
+from PySide6.QtWidgets import QLabel, QTimeEdit
 
 from sit_tracker.camera import Camera, CheckResult
 from sit_tracker.presence import Check
@@ -33,6 +33,7 @@ def test_fields_show_current_settings() -> None:
         confirm_min=2,
         no_input_limit_min=90,
         mode=Mode.HARD,
+        sound_enabled=True,
         camera="Trust Webcam",
         evening_enabled=True,
         evening_time="21:15",
@@ -61,8 +62,9 @@ def test_fields_show_current_settings() -> None:
         "Считать ушедшим без ввода через": "90 мин",
     }
     assert field(window, "Режим предупреждений").currentText() == "Жёстко"
+    assert field(window, "Звук уведомлений").isChecked() is True
     assert field(window, "Камера").currentText() == "Trust Webcam"
-    assert window.findChild(QCheckBox).isChecked() is True
+    assert field(window, "Вечерний вопрос").isChecked() is True
     assert window.findChild(QTimeEdit).text() == "21:15"
 
 
@@ -77,6 +79,7 @@ def test_saved_settings_match_fields() -> None:
             confirm_min=1,
             no_input_limit_min=120,
             mode=Mode.SOFT,
+            sound_enabled=True,
             camera=None,
             evening_enabled=False,
             evening_time="18:30",
@@ -95,8 +98,9 @@ def test_saved_settings_match_fields() -> None:
     field(window, "Подтверждать уход в течение").setValue(2)
     field(window, "Считать ушедшим без ввода через").setValue(90)
     field(window, "Режим предупреждений").setCurrentText("Жёстко")
+    field(window, "Звук уведомлений").setChecked(False)
     field(window, "Камера").setCurrentText("Trust Webcam")
-    window.findChild(QCheckBox).setChecked(True)
+    field(window, "Вечерний вопрос").setChecked(True)
     window.findChild(QTimeEdit).setTime(QTime(21, 15))
     click(window, "Сохранить")
 
@@ -110,6 +114,7 @@ def test_saved_settings_match_fields() -> None:
             confirm_min=2,
             no_input_limit_min=90,
             mode=Mode.HARD,
+            sound_enabled=False,
             camera="Trust Webcam",
             evening_enabled=True,
             evening_time="21:15",
@@ -139,7 +144,7 @@ def test_each_duration_field_has_limits_of_its_setting() -> None:
     # act
     window = SettingsWindow(Settings(), cameras=[])
 
-    # assert: другие значения Settings не принимает
+    # assert
     assert {
         label: (field(window, label).minimum(), field(window, label).maximum())
         for label in (

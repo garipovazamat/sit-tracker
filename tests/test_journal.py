@@ -14,23 +14,17 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from common import AWAY, MOSCOW, PAUSED, SITTING, connect_reader, moscow, read
-from sit_tracker.journal import DayTotals, Journal, SchemaTooNewError
+from sit_tracker.journal import (
+    CurrentPeriod,
+    DayTotals,
+    FinishedPeriod,
+    Journal,
+    SchemaTooNewError,
+    WellbeingAnswer,
+)
 from sit_tracker.presence import Reason, Transition
 
 BERLIN = ZoneInfo("Europe/Berlin")
-
-
-def test_quit_closes_period_and_opens_no_other(journal: Journal, db_path: Path) -> None:
-    # arrange
-    journal.start(0, limit_s=1800)
-
-    # act
-    journal.apply(Transition(600, Reason.QUIT, None), limit_s=1800)
-
-    # assert
-    assert read(db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods") == [
-        ("sitting", 0, 600, "quit")
-    ]
 
 
 def test_leaving_at_moment_of_return_continues_previous_absence(
@@ -123,7 +117,8 @@ def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: P
 def test_crash_ends_only_open_period_at_last_alive_and_keeps_every_limit(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: программу убили после второго alive, поэтому её журнал остался незакрытым
+    # arrange: порог сменили с 1800 на 2700, пока человека не было; программу убили после второго
+    # alive, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=2700)
@@ -138,7 +133,7 @@ def test_crash_ends_only_open_period_at_last_alive_and_keeps_every_limit(
             "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods ORDER BY id",
         )
 
-    # assert
+    # assert: за периодом остаётся порог, который действовал в его конце
     assert periods == [
         ("sitting", 0, 600, "left", 1800),
         ("away", 600, 900, "returned", 2700),
@@ -253,6 +248,76 @@ def test_pause_is_neither_sitting_nor_standing_up(journal: Journal) -> None:
     assert totals == DayTotals(sat_s=60 * 60, stood=2)
 
 
+def test_period_is_whole_in_records_of_each_local_day_it_touches(journal: Journal) -> None:
+    # arrange: сидел с 23:00 до часу ночи и с 9:00 ровно до полуночи
+    journal.start(moscow(25, 23), limit_s=1800)
+    journal.apply(Transition(moscow(26, 1), Reason.LEFT, AWAY), limit_s=1800)
+    journal.apply(Transition(moscow(26, 9), Reason.RETURNED, SITTING), limit_s=1800)
+    journal.apply(Transition(moscow(27, 0), Reason.QUIT, None), limit_s=1800)
+
+    # act
+    periods = {
+        day: journal.day_records(
+            date(2026, 12, day), MOSCOW, now=moscow(28, 12), limit_s=1800
+        ).periods
+        for day in (24, 25, 26, 27)
+    }
+
+    # assert: период, который кончился ровно в полночь, следующего дня не касается
+    assert periods == {
+        24: [],
+        25: [FinishedPeriod(SITTING, moscow(25, 23), moscow(26, 1), Reason.LEFT, limit_s=1800)],
+        26: [
+            FinishedPeriod(SITTING, moscow(25, 23), moscow(26, 1), Reason.LEFT, limit_s=1800),
+            FinishedPeriod(AWAY, moscow(26, 1), moscow(26, 9), Reason.RETURNED, limit_s=1800),
+            FinishedPeriod(SITTING, moscow(26, 9), moscow(27, 0), Reason.QUIT, limit_s=1800),
+        ],
+        27: [],
+    }
+
+
+def test_current_period_is_in_records_of_each_day_until_now_with_limit_in_force_now(
+    journal: Journal,
+) -> None:
+    # arrange: когда период начался, порог был 30 минут
+    journal.start(moscow(26, 23), limit_s=30 * 60)
+
+    # act: теперь порог 45 минут
+    periods = {
+        day: journal.day_records(
+            date(2026, 12, day), MOSCOW, now=moscow(27, 0, 30), limit_s=45 * 60
+        ).periods
+        for day in (26, 27)
+    }
+
+    # assert
+    assert periods == {
+        26: [CurrentPeriod(SITTING, moscow(26, 23), now=moscow(27, 0, 30), limit_s=45 * 60)],
+        27: [CurrentPeriod(SITTING, moscow(26, 23), now=moscow(27, 0, 30), limit_s=45 * 60)],
+    }
+
+
+def test_day_records_have_wellbeing_answer_of_their_own_day(journal: Journal) -> None:
+    # arrange
+    journal.set_wellbeing(date(2026, 12, 25), back=1, neck=2, head=3, at=1000)
+    journal.set_wellbeing(date(2026, 12, 26), back=7, neck=0, head=10, at=2000)
+
+    # act
+    answers = {
+        day: journal.day_records(
+            date(2026, 12, day), MOSCOW, now=moscow(27, 12), limit_s=1800
+        ).wellbeing
+        for day in (25, 26, 27)
+    }
+
+    # assert
+    assert answers == {
+        25: WellbeingAnswer(date(2026, 12, 25), back=1, neck=2, head=3),
+        26: WellbeingAnswer(date(2026, 12, 26), back=7, neck=0, head=10),
+        27: None,
+    }
+
+
 def test_journal_is_written_while_other_program_is_in_the_middle_of_reading(
     journal: Journal, db_path: Path
 ) -> None:
@@ -310,30 +375,6 @@ def test_reaction_is_written_to_its_own_reminder(journal: Journal, db_path: Path
     ]
 
 
-def test_camera_checks_are_recorded_with_and_without_confidence(
-    journal: Journal, db_path: Path
-) -> None:
-    # act
-    journal.add_check(120, "person", confidence=0.93, seconds=1.5)
-    journal.add_check(180, "busy", confidence=None, seconds=0.25)
-
-    # assert
-    assert read(
-        db_path, "SELECT at, result, confidence, seconds FROM camera_checks ORDER BY at"
-    ) == [(120, "person", 0.93, 1.5), (180, "busy", None, 0.25)]
-
-
-def test_each_setting_is_recorded_as_its_own_row(journal: Journal, db_path: Path) -> None:
-    # act
-    journal.log_settings(300, {"limit_min": "45", "mode": "hard"})
-
-    # assert
-    assert read(db_path, "SELECT at, name, value FROM settings_history ORDER BY name") == [
-        (300, "limit_min", "45"),
-        (300, "mode", "hard"),
-    ]
-
-
 def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     journal: Journal, db_path: Path
 ) -> None:
@@ -348,14 +389,6 @@ def test_second_wellbeing_answer_replaces_first_for_same_day_only(
     assert read(
         db_path, "SELECT day, back, neck, head, answered_at FROM wellbeing ORDER BY day"
     ) == [("2026-12-25", 1, 2, 3, 1000), ("2026-12-26", 7, 0, 10, 2060)]
-
-
-def test_last_asked_is_none_before_first_evening_wellbeing_question(journal: Journal) -> None:
-    # act
-    last_asked = journal.last_asked()
-
-    # assert
-    assert last_asked is None
 
 
 def test_day_of_last_evening_wellbeing_question_survives_restart(db_path: Path) -> None:

@@ -5,11 +5,15 @@
 
 import gc
 import queue
+import sqlite3
 import threading
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -18,7 +22,7 @@ from PySide6.QtGui import QAction, QGuiApplication, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget
 
-from common import MOSCOW, moscow, read
+from common import MOSCOW, broken_journal, moscow, read
 from sit_tracker.app import App, is_in_call
 from sit_tracker.background_check import BackgroundCheck
 from sit_tracker.camera import Camera, CheckResult
@@ -26,10 +30,19 @@ from sit_tracker.journal import Journal
 from sit_tracker.presence import Check
 from sit_tracker.settings import Mode, Settings, load, save
 from sit_tracker.system import Clock
+from sit_tracker.ui.journal_window import JournalWindow
 from sit_tracker.ui.settings_window import SettingsWindow
 from sit_tracker.ui.tray import Tray
 from sit_tracker.ui.wellbeing_window import WellbeingWindow
-from ui_common import button, click, field, label_texts, make_status
+from ui_common import (
+    button,
+    click,
+    field,
+    label_texts,
+    make_status,
+    table_rows,
+    visible_texts,
+)
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
@@ -157,8 +170,15 @@ class Desk:
 
     def choose(self, item: str) -> None:
         """Выбирает пункт меню иконки."""
+        self._menu_item(item).trigger()
+
+    def offers(self, item: str) -> bool:
+        """Виден ли в меню пункт item."""
+        return self._menu_item(item).isVisible()
+
+    def _menu_item(self, text: str) -> QAction:
         actions = self.app.tray.contextMenu().findChildren(QAction)
-        {action.text(): action for action in actions}[item].trigger()
+        return {action.text(): action for action in actions}[text]
 
     def close(self) -> None:
         self.app.quit()
@@ -186,8 +206,12 @@ def open_desk(tmp_path: Path) -> Iterator[OpenDesk]:
 
 
 def find_window[W: QWidget](kind: type[W]) -> W:
-    """Окно вида kind, открытое сейчас."""
-    return {(type(w), w.isVisible()): w for w in QApplication.topLevelWidgets()}[kind, True]
+    """Единственное окно вида kind, открытое сейчас."""
+    windows = defaultdict(list)
+    for window in QApplication.topLevelWidgets():
+        windows[type(window), window.isVisible()].append(window)
+    [found] = windows[kind, True]
+    return found
 
 
 def count_windows(kind: type[QWidget]) -> int:
@@ -379,8 +403,8 @@ def test_answer_after_exit_does_not_reach_closed_journal(
 def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
     open_desk: OpenDesk,
 ) -> None:
-    # arrange: окна предупреждения закрыли оба монитора и стоят уже 2 минуты; без щелчка новое
-    # предупреждение пришло бы через 5 минут, потому что повтор считается от прежнего
+    # arrange: окна предупреждения закрыли оба монитора и стоят уже 2 минуты; если бы щелчок
+    # только закрывал их, новое пришло бы через 5 минут: повтор считался бы от прежнего
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1, repeat_min=7))
     desk.type_for(60)
     left, _ = windows_on_monitors()
@@ -406,8 +430,12 @@ def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
 
 
 def test_repeated_reminder_replaces_notification_and_adds_sound(open_desk: OpenDesk) -> None:
-    # arrange: звук у второго предупреждения есть только в режиме «По нарастающей»
-    desk = open_desk(Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1))
+    # arrange: в режиме «По нарастающей» первое предупреждение тихое, а второе со звуком, если
+    # он включён и нет звонка
+    desk = open_desk(
+        Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1, sound_enabled=True),
+        in_call=lambda: False,
+    )
 
     # act
     desk.type_for(120)
@@ -421,7 +449,11 @@ def test_repeated_reminder_replaces_notification_and_adds_sound(open_desk: OpenD
 
 def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> None:
     # arrange
-    desk = open_desk(Settings(evening_enabled=True, evening_time="18:30"), start=moscow(28, 18, 29))
+    desk = open_desk(
+        Settings(sound_enabled=True, evening_enabled=True, evening_time="18:30"),
+        start=moscow(28, 18, 29),
+        in_call=lambda: False,
+    )
     desk.type_for(60)
     [question] = desk.notifier.sent
 
@@ -434,10 +466,140 @@ def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> 
     click(window, "Сохранить")
 
     # assert
-    assert (question.title, question.action) == ("Как вы себя чувствуете?", "Ответить")
+    assert (question.title, question.sound, question.action) == (
+        "Как вы себя чувствуете?",
+        True,
+        "Ответить",
+    )
     assert read(desk.db, "SELECT day, back, neck, head FROM wellbeing") == [
         ("2026-12-28", 3, 5, 10)
     ]
+
+
+def test_evening_question_is_in_menu_from_question_to_answer(open_desk: OpenDesk) -> None:
+    # arrange
+    desk = open_desk(Settings(evening_enabled=True, evening_time="18:30"), start=moscow(28, 18, 29))
+    desk.type_for(30)
+    before_question = desk.offers("Как вы себя чувствуете?…")
+    desk.type_for(30)
+    after_question = desk.offers("Как вы себя чувствуете?…")
+
+    # act
+    desk.choose("Как вы себя чувствуете?…")
+    window = find_window(WellbeingWindow)
+    field(window, "Шея").setValue(5)
+    click(window, "Сохранить")
+
+    # assert: пункт исчезает сразу, не дожидаясь следующего опроса
+    assert (before_question, after_question) == (False, True)
+    assert desk.offers("Как вы себя чувствуете?…") is False
+    assert read(desk.db, "SELECT day, back, neck, head FROM wellbeing") == [("2026-12-28", 0, 5, 0)]
+
+
+def test_end_of_pause_in_menu_is_in_time_zone_of_program(open_desk: OpenDesk) -> None:
+    # arrange: в Токио на 6 часов больше, чем в Москве
+    desk = open_desk(Settings(), start=moscow(28, 19, 0), tz=ZoneInfo("Asia/Tokyo"))
+
+    # act
+    desk.choose("30 минут")
+
+    # assert
+    assert desk.app.tray.contextMenu().actions()[0].text() == "Пауза до 01:30"
+
+
+def test_journal_window_opens_on_today_with_finished_and_current_periods(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange: в поясе программы, в Токио, уже час ночи 29-го, а в Москве и по UTC ещё 28-е
+    desk = open_desk(Settings(limit_min=1), start=moscow(28, 19), tz=ZoneInfo("Asia/Tokyo"))
+    desk.type_for(180)
+    desk.choose("До включения")
+    desk.type_for(60)
+
+    # act
+    desk.choose("Журнал…")
+
+    # assert
+    window = find_window(JournalWindow)
+    assert visible_texts(window) == [
+        "Вторник, 29 декабря 2026",
+        "Сидели 3 мин, вставали 0 раз",
+    ]
+    assert table_rows(window) == [
+        ["Пауза", "01:03", "сейчас", "1 мин", "", ""],
+        ["Сидит", "01:00", "01:03", "3 мин", "2 мин", "Началась пауза"],
+    ]
+
+
+def test_open_journal_window_updates_current_sitting_and_its_excess_over_limit(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange
+    desk = open_desk(Settings(limit_min=1), start=moscow(28, 12))
+    desk.choose("Журнал…")
+    window = find_window(JournalWindow)
+
+    # act
+    desk.type_for(120)
+
+    # assert
+    assert visible_texts(window) == [
+        "Понедельник, 28 декабря 2026",
+        "Сидели 2 мин, вставали 0 раз",
+    ]
+    assert table_rows(window) == [["Сидит", "12:00", "сейчас", "2 мин", "1 мин", ""]]
+
+
+def test_journal_window_keeps_last_read_periods_until_missed_records_are_written(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange
+    desk = open_desk(Settings(limit_min=30), start=moscow(28, 12))
+    desk.type_for(115)
+    desk.choose("Журнал…")
+    window = find_window(JournalWindow)
+
+    # act: пока журнал занят другой программой, начало паузы в него не записать
+    with closing(sqlite3.connect(desk.db, isolation_level=None)) as other_program:
+        other_program.execute("BEGIN IMMEDIATE")
+        desk.choose("До включения")
+        desk.type_for(5)
+        locked = (visible_texts(window)[-1], table_rows(window))
+        other_program.execute("ROLLBACK")
+    desk.type_for(5)
+
+    # assert: остаётся прочитанное до блокировки; по журналу без паузы сидение длилось бы уже
+    # 2 мин. Подпись одна на два случая: журнал не читается или в него ещё не всё записано
+    assert locked == (
+        "Журнал сейчас не читается, новых записей здесь пока нет",
+        [["Сидит", "12:00", "сейчас", "1 мин", "", ""]],
+    )
+    assert table_rows(window) == [
+        ["Пауза", "12:01", "сейчас", "меньше минуты", "", ""],
+        ["Сидит", "12:00", "12:01", "1 мин", "", "Началась пауза"],
+    ]
+
+
+def test_journal_window_opens_while_journal_is_broken_and_fills_after_it(
+    open_desk: OpenDesk,
+) -> None:
+    # arrange
+    desk = open_desk(Settings(limit_min=30), start=moscow(28, 12))
+    desk.type_for(30)
+
+    # act
+    with broken_journal(desk.db):
+        desk.choose("Журнал…")
+        window = find_window(JournalWindow)
+        broken = visible_texts(window)
+    desk.type_for(30)
+
+    # assert
+    assert broken == [
+        "Понедельник, 28 декабря 2026",
+        "Журнал сейчас не читается, новых записей здесь пока нет",
+    ]
+    assert table_rows(window) == [["Сидит", "12:00", "сейчас", "1 мин", "", ""]]
 
 
 def test_exit_ends_period_and_leaves_open_reminder_without_reaction(

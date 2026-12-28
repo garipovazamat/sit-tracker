@@ -37,6 +37,8 @@ class Settings:
     no_input_limit_min: float = 120
     """Считать ушедшим после стольких минут без ввода."""
     mode: Mode = Mode.SOFT
+    sound_enabled: bool = True
+    """Могут ли уведомления быть со звуком."""
     camera: str | None = None
     """Имя камеры; None — первая рабочая."""
     evening_enabled: bool = True
@@ -112,7 +114,7 @@ def _checked(name: str, value: object) -> object:
             return Mode(value)
         case "camera" if value is None or isinstance(value, str):
             return value
-        case "evening_enabled" if isinstance(value, bool):
+        case "sound_enabled" | "evening_enabled" if isinstance(value, bool):
             return value
         case "evening_time" if isinstance(value, str) and _HH_MM.fullmatch(value):
             return value

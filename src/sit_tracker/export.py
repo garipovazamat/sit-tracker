@@ -8,7 +8,8 @@ from pathlib import Path
 from sit_tracker.journal import FinishedPeriod, Journal
 from sit_tracker.presence import State
 
-_KIND_NAMES = {State.SITTING: "сидит", State.AWAY: "отсутствует", State.PAUSED: "пауза"}
+KIND_NAMES = {State.SITTING: "сидит", State.AWAY: "отсутствует", State.PAUSED: "пауза"}
+"""Как называются виды периода."""
 
 
 def export_csv(journal: Journal, folder: Path, tz: tzinfo) -> None:
@@ -32,14 +33,12 @@ def export_csv(journal: Journal, folder: Path, tz: tzinfo) -> None:
 
 
 def _period_row(period: FinishedPeriod, tz: tzinfo) -> list[str]:
-    duration = period.ended_at - period.started_at
-    excess = max(0.0, duration - period.limit_s)
     return [
-        _KIND_NAMES[period.kind],
+        KIND_NAMES[period.kind],
         _local_time(period.started_at, tz),
         _local_time(period.ended_at, tz),
-        _minutes(duration),
-        _minutes(excess) if period.kind is State.SITTING else "",
+        _minutes(period.duration_s),
+        "" if period.excess_s is None else _minutes(period.excess_s),
         period.end_reason,
     ]
 

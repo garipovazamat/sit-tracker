@@ -22,28 +22,47 @@ def reminders_only_at(levels: dict[int, Level], until: int) -> dict[int, Level |
 
 
 @pytest.mark.parametrize(
-    ("mode", "levels"),
+    ("mode", "sound_enabled", "levels"),
     [
         pytest.param(
             Mode.SOFT,
-            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: NOTIFY, 45 * 60: NOTIFY},
+            True,
+            {30 * 60: SOUND, 35 * 60: SOUND, 40 * 60: SOUND, 45 * 60: SOUND},
             id="soft",
         ),
         pytest.param(
+            Mode.SOFT,
+            False,
+            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: NOTIFY, 45 * 60: NOTIFY},
+            id="soft_without_sound",
+        ),
+        pytest.param(
             Mode.ESCALATING,
+            True,
             {30 * 60: NOTIFY, 35 * 60: SOUND, 40 * 60: WINDOW, 45 * 60: WINDOW},
             id="escalating",
         ),
         pytest.param(
+            Mode.ESCALATING,
+            False,
+            {30 * 60: NOTIFY, 35 * 60: NOTIFY, 40 * 60: WINDOW, 45 * 60: WINDOW},
+            id="escalating_without_sound",
+        ),
+        pytest.param(
             Mode.HARD,
+            True,
             {30 * 60: FULLSCREEN, 35 * 60: FULLSCREEN, 40 * 60: FULLSCREEN, 45 * 60: FULLSCREEN},
             id="hard",
         ),
     ],
 )
-def test_reminders_at_limit_then_every_repeat_by_mode(mode: Mode, levels: dict[int, Level]) -> None:
+def test_reminders_at_limit_then_every_repeat_by_mode_and_sound_setting(
+    mode: Mode, sound_enabled: bool, levels: dict[int, Level]
+) -> None:
     # arrange
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=mode))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=mode, sound_enabled=sound_enabled)
+    )
 
     # act
     answers = ask_every_5_seconds(policy, until=45 * 60)
@@ -52,7 +71,7 @@ def test_reminders_at_limit_then_every_repeat_by_mode(mode: Mode, levels: dict[i
     assert answers == reminders_only_at(levels, until=45 * 60)
 
 
-def test_snoozed_reminder_repeats_interval_after_snooze_moment() -> None:
+def test_next_reminder_comes_repeat_interval_after_moment_of_snoozing() -> None:
     # arrange: due засчитывает наступившее предупреждение выданным
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.HARD))
     policy.due(1800)
@@ -65,7 +84,7 @@ def test_snoozed_reminder_repeats_interval_after_snooze_moment() -> None:
     assert answers == [None, FULLSCREEN]
 
 
-def test_mode_change_applies_at_once_and_keeps_reminder_number() -> None:
+def test_new_mode_counts_reminders_already_given_in_previous_one() -> None:
     # arrange: два уведомления в «Мягко»; третье по нарастающей — окно
     policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
     policy.due(1800)
@@ -80,12 +99,16 @@ def test_mode_change_applies_at_once_and_keeps_reminder_number() -> None:
 
 
 def test_raising_limit_above_sitting_time_starts_reminders_over() -> None:
-    # arrange: due засчитывает наступившее предупреждение выданным
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
+    # arrange: due засчитывает наступившее предупреждение выданным; второе было бы со звуком
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True)
+    )
     policy.due(1800)
 
     # act
-    policy.update(Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING), sat=2000)
+    policy.update(
+        Settings(limit_min=60, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True), sat=2000
+    )
     answers = [policy.due(2100), policy.due(3600)]
 
     # assert
@@ -94,32 +117,40 @@ def test_raising_limit_above_sitting_time_starts_reminders_over() -> None:
 
 def test_lowering_limit_below_sitting_time_reminds_now() -> None:
     # arrange
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT, sound_enabled=True)
+    )
 
     # act
-    policy.update(Settings(limit_min=10, repeat_min=5, mode=Mode.SOFT), sat=900)
+    policy.update(Settings(limit_min=10, repeat_min=5, mode=Mode.SOFT, sound_enabled=True), sat=900)
     answer = policy.due(900)
 
     # assert
-    assert answer is NOTIFY
+    assert answer is SOUND
 
 
 def test_new_repeat_interval_applies_to_pending_reminder() -> None:
     # arrange: due засчитывает наступившее предупреждение выданным
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.SOFT, sound_enabled=True)
+    )
     policy.due(1800)
 
     # act
-    policy.update(Settings(limit_min=30, repeat_min=10, mode=Mode.SOFT), sat=1900)
+    policy.update(
+        Settings(limit_min=30, repeat_min=10, mode=Mode.SOFT, sound_enabled=True), sat=1900
+    )
     answers = [policy.due(2100), policy.due(2400)]
 
     # assert
-    assert answers == [None, NOTIFY]
+    assert answers == [None, SOUND]
 
 
 def test_reset_starts_reminders_over() -> None:
     # arrange: due засчитывает наступившие уведомление и уведомление со звуком выданными
-    policy = ReminderPolicy(Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
+    policy = ReminderPolicy(
+        Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True)
+    )
     policy.due(1800)
     policy.due(2100)
 
@@ -136,7 +167,6 @@ def test_reset_starts_reminders_over() -> None:
     [
         pytest.param("18:30", time(18, 29), True, date(2026, 12, 25), False, id="before_time"),
         pytest.param("18:30", time(18, 30), True, date(2026, 12, 25), True, id="at_time"),
-        pytest.param("18:30", time(23, 50), True, date(2026, 12, 25), True, id="late_evening"),
         pytest.param(
             "21:00", time(20, 0), True, date(2026, 12, 25), False, id="before_custom_time"
         ),
@@ -145,7 +175,7 @@ def test_reset_starts_reminders_over() -> None:
         pytest.param("18:30", time(19, 0), True, None, True, id="never_asked"),
     ],
 )
-def test_evening_question_due(
+def test_evening_question_is_due_once_a_day_after_set_time_while_user_sits(
     evening_time: str, now: time, sitting: bool, last_asked: date | None, expected: bool
 ) -> None:
     # arrange

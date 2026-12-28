@@ -47,10 +47,27 @@ def mic_in_use(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess
     """
     try:
         dump = run(["pw-dump"], capture_output=True, text=True, timeout=_PW_DUMP_TIMEOUT_S)
-        return any(_is_recording_mic(item) for item in json.loads(dump.stdout))
+        return any(_is_recording_mic(item) for item in _read_objects(dump.stdout))
     except Exception:  # любой сбой чужой программы не должен мешать предупреждению
         log.warning("Не удалось узнать, занят ли микрофон", exc_info=True)
         return False
+
+
+def _read_objects(dump: str) -> list[dict[str, Any]]:
+    """Последнее известное состояние каждого объекта PipeWire из вывода pw-dump.
+
+    Если за время работы pw-dump объекты меняются, он печатает подряд несколько массивов JSON;
+    запись из более позднего заменяет прежнюю с тем же id.
+    """
+    decoder = json.JSONDecoder()
+    latest: dict[int, dict[str, Any]] = {}
+    rest = dump.lstrip()
+    while True:  # хотя бы один массив есть всегда: пустой вывод — это сбой
+        objects, end = decoder.raw_decode(rest)
+        latest.update((item["id"], item) for item in objects)
+        rest = rest[end:].lstrip()
+        if not rest:
+            return list(latest.values())
 
 
 def _is_recording_mic(item: dict[str, Any]) -> bool:

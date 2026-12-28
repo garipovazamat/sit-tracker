@@ -152,6 +152,9 @@ class Desktop:
 def desktop(tmp_path: Path) -> Iterator[Desktop]:
     folder = tmp_path / "bin"
     folder.mkdir()
+    # Часы у программы настоящие: вечером вопрос о самочувствии пришёл бы раньше уведомления,
+    # которого ждёт тест.
+    save(config_dir() / "settings.json", Settings(evening_enabled=False))
     desktop = Desktop(folder)
     yield desktop
     desktop.close()
