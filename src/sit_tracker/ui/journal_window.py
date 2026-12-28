@@ -83,6 +83,7 @@ class JournalWindow(QDialog):
         layout.addWidget(self._unreadable)
         layout.addWidget(self._empty, stretch=1)
         layout.addWidget(self._table, stretch=1)
+        self._table.setFocus()
         self.resize(760, 480)
         self.refresh()
 
@@ -166,12 +167,14 @@ class _PeriodTable(QTableWidget):
         super().__init__(0, len(_COLUMNS))
         self.setHorizontalHeaderLabels(_COLUMNS)
         self.verticalHeader().hide()
-        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # ResizeToContents пересчитывал бы ширину по всем строкам после каждой ячейки.
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.horizontalHeader().setStretchLastSection(True)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setAlternatingRowColors(True)
+        self.setTabKeyNavigation(False)
         # Положение прокрутки здесь — номер верхней видимой строки.
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
         self._keys: list[float] = []
@@ -195,7 +198,10 @@ class _PeriodTable(QTableWidget):
                 self.insertRow(row)
                 self._keys.insert(row, key)
             for column, text in enumerate(texts):
-                self.setItem(row, column, QTableWidgetItem(text))
+                item = self.item(row, column)
+                if item is None or item.text() != text:
+                    self.setItem(row, column, QTableWidgetItem(text))
+        self.resizeColumnsToContents()
         if top_key in self._keys:
             # Без этого полоса прокрутки ещё не знает о новых строках.
             self.doItemsLayout()
