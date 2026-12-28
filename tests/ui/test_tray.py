@@ -77,7 +77,7 @@ def test_menu_is_current_state_and_totals_of_today_and_then_items_in_order() -> 
     # act
     tray.show_status(make_status(state=SITTING, minutes=23, limit_min=30, today_s=15000, stood=6))
 
-    # assert
+    # assert: actions() отдаёт и пункты, скрытые в этом состоянии
     assert [item.text() for item in tray.contextMenu().actions()] == [
         "Сидите без перерыва: 23 мин из 30",
         "Сегодня: 4 ч 10 мин, вставали 6 раз",
@@ -170,9 +170,9 @@ def test_clicked_mode_is_signalled(current: Mode, item: str, chosen: Mode) -> No
     ],
 )
 def test_menu_item_gives_its_own_signal(state: State, item: str, signal: tuple[Any, ...]) -> None:
-    # arrange
+    # arrange: вечерний вопрос ждёт ответа, и его пункт тоже виден
     tray = Tray()
-    tray.show_status(make_status(state=state))
+    tray.show_status(make_status(state=state, wellbeing_unanswered=True))
     signals = record_signals(tray)
 
     # act

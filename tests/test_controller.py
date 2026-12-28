@@ -146,7 +146,9 @@ def read_periods(path: Path) -> list[tuple[Any, ...]]:
 def test_escalating_reminders_are_shown_and_recorded(journal: Journal, db_path: Path) -> None:
     # arrange
     desk = Desk(
-        journal, Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING), start=moscow(26, 10, 0)
+        journal,
+        Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING, sound_enabled=True),
+        start=moscow(26, 10, 0),
     )
 
     # act
@@ -243,7 +245,12 @@ def test_reminders_start_over_after_return(journal: Journal) -> None:
 
 def test_reminder_waits_while_leaving_is_being_confirmed(journal: Journal) -> None:
     # arrange: последний ввод в 1675, в 1795 камера никого не увидела, следующая проверка в 1815
-    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.SOFT))
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.SOFT, sound_enabled=True
+        ),
+    )
     desk.type_until(1675)
     desk.be_still_until(1805, camera=EMPTY)
     shown_while_confirming = list(desk.view.shown)
@@ -269,7 +276,7 @@ def test_every_reminder_during_call_is_quiet_notification(
     journal: Journal, db_path: Path, mode: Mode, asked_about_call: list[float]
 ) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=mode))
+    desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=mode, sound_enabled=True))
     desk.in_call = True
 
     # act
@@ -498,11 +505,11 @@ def test_lowered_limit_reminds_at_once_and_is_recorded_for_current_sitting(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30, mode=Mode.SOFT))
+    desk = Desk(journal, Settings(limit_min=30, mode=Mode.SOFT, sound_enabled=True))
     desk.type_until(15 * 60)
 
     # act
-    desk.controller.apply_settings(Settings(limit_min=10, mode=Mode.SOFT))
+    desk.controller.apply_settings(Settings(limit_min=10, mode=Mode.SOFT, sound_enabled=True))
     shown_limit = desk.view.status.limit_min
     desk.controller.quit()
 
@@ -667,24 +674,6 @@ def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) 
         mode=Mode.ESCALATING,
         paused_until=None,
     )
-
-
-def test_evening_question_is_asked_once_at_set_time(journal: Journal) -> None:
-    # arrange
-    desk = Desk(
-        journal, Settings(evening_enabled=True, evening_time="18:30"), start=moscow(26, 18, 25)
-    )
-
-    # act
-    desk.type_until(moscow(26, 18, 30) - 5)
-    before_time = desk.view.questions
-    desk.type_until(moscow(26, 18, 30))
-    at_time = desk.view.questions
-    desk.type_until(moscow(26, 19, 0))
-    half_hour_later = desk.view.questions
-
-    # assert
-    assert (before_time, at_time, half_hour_later) == (0, 1, 1)
 
 
 def test_evening_question_is_asked_once_a_day_across_restarts(journal: Journal) -> None:

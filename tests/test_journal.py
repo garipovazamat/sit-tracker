@@ -130,7 +130,8 @@ def test_absence_from_previous_run_is_not_continued(journal: Journal, db_path: P
 def test_crash_ends_only_open_period_at_last_alive_and_keeps_every_limit(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: программу убили после второго alive, поэтому её журнал остался незакрытым
+    # arrange: порог сменили с 1800 на 2700, пока человека не было; программу убили после второго
+    # alive, поэтому её журнал остался незакрытым
     journal.start(0, limit_s=1800)
     journal.apply(Transition(600, Reason.LEFT, AWAY), limit_s=1800)
     journal.apply(Transition(900, Reason.RETURNED, SITTING), limit_s=2700)
@@ -145,7 +146,7 @@ def test_crash_ends_only_open_period_at_last_alive_and_keeps_every_limit(
             "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods ORDER BY id",
         )
 
-    # assert
+    # assert: за периодом остаётся порог, который действовал в его конце
     assert periods == [
         ("sitting", 0, 600, "left", 1800),
         ("away", 600, 900, "returned", 2700),

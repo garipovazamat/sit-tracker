@@ -23,8 +23,6 @@ from ui_common import button, click, table_rows, visible_texts
 
 pytestmark = pytest.mark.usefixtures("qapp")
 
-UNREADABLE = "Журнал сейчас не читается, новых записей здесь пока нет"
-
 
 def make_records(*periods: FinishedPeriod | CurrentPeriod) -> DayRecords:
     """Записи дня, итог которого тесту не важен."""
@@ -110,7 +108,9 @@ def test_duration_and_excess_shorter_than_minute_are_not_shown_as_zero() -> None
     days = {
         date(2026, 12, 28): make_records(
             FinishedPeriod(SITTING, moscow(28, 9), moscow(28, 9, 30), Reason.PAUSE, 30 * 60),
-            FinishedPeriod(PAUSED, moscow(28, 9, 30), moscow(28, 9, 30) + 40, Reason.RESUME, 1800),
+            FinishedPeriod(
+                PAUSED, moscow(28, 9, 30), moscow(28, 9, 30) + 40, Reason.RESUME, 30 * 60
+            ),
             FinishedPeriod(SITTING, moscow(28, 10), moscow(28, 10, 30) + 20, Reason.LEFT, 30 * 60),
         )
     }
@@ -151,7 +151,8 @@ def test_time_from_other_day_has_its_date() -> None:
 
 
 def test_each_day_has_its_own_totals_and_wellbeing_answer() -> None:
-    # arrange: на вечерний вопрос ответили только 27-го
+    # arrange: на вечерний вопрос ответили только 27-го; итоги нарочно не сходятся с периодом:
+    # окно не считает их само, а берёт из журнала
     period = FinishedPeriod(SITTING, moscow(27, 23), moscow(28, 1), Reason.LEFT, 30 * 60)
     days = {
         date(2026, 12, 27): DayRecords(
@@ -259,13 +260,13 @@ def test_new_period_keeps_scrolled_rows_and_selected_period_in_place() -> None:
     # пауза с 00:20
     pauses = [
         FinishedPeriod(
-            PAUSED, moscow(28, 0) + 600 * i, moscow(28, 0) + 600 * (i + 1), Reason.RESUME, 1800
+            PAUSED, moscow(28, 0) + 600 * i, moscow(28, 0) + 600 * (i + 1), Reason.RESUME, 30 * 60
         )
         for i in range(60)
     ]
     days = {
         date(2026, 12, 28): make_records(
-            *pauses, CurrentPeriod(SITTING, moscow(28, 10), now=moscow(28, 10, 20), limit_s=1800)
+            *pauses, CurrentPeriod(SITTING, moscow(28, 10), now=moscow(28, 10, 20), limit_s=30 * 60)
         )
     }
     window = JournalWindow(days.__getitem__, lambda: date(2026, 12, 28), MOSCOW)
@@ -278,8 +279,8 @@ def test_new_period_keeps_scrolled_rows_and_selected_period_in_place() -> None:
     # act: сидение кончилось, началось отсутствие
     days[date(2026, 12, 28)] = make_records(
         *pauses,
-        FinishedPeriod(SITTING, moscow(28, 10), moscow(28, 10, 21), Reason.LEFT, 1800),
-        CurrentPeriod(AWAY, moscow(28, 10, 21), now=moscow(28, 10, 25), limit_s=1800),
+        FinishedPeriod(SITTING, moscow(28, 10), moscow(28, 10, 21), Reason.LEFT, 30 * 60),
+        CurrentPeriod(AWAY, moscow(28, 10, 21), now=moscow(28, 10, 25), limit_s=30 * 60),
     )
     window.refresh()
 
@@ -297,7 +298,7 @@ def test_new_period_is_seen_at_once_when_table_is_not_scrolled() -> None:
     # arrange: 60 пауз по 10 минут, видны самые новые
     pauses = [
         FinishedPeriod(
-            PAUSED, moscow(28, 0) + 600 * i, moscow(28, 0) + 600 * (i + 1), Reason.RESUME, 1800
+            PAUSED, moscow(28, 0) + 600 * i, moscow(28, 0) + 600 * (i + 1), Reason.RESUME, 30 * 60
         )
         for i in range(60)
     ]
@@ -307,7 +308,7 @@ def test_new_period_is_seen_at_once_when_table_is_not_scrolled() -> None:
 
     # act
     days[date(2026, 12, 28)] = make_records(
-        *pauses, CurrentPeriod(SITTING, moscow(28, 10), now=moscow(28, 10, 20), limit_s=1800)
+        *pauses, CurrentPeriod(SITTING, moscow(28, 10), now=moscow(28, 10, 20), limit_s=30 * 60)
     )
     window.refresh()
 
@@ -325,7 +326,7 @@ def test_other_day_opened_from_scrolled_table_starts_with_its_newest_period() ->
                     moscow(day, 0) + 600 * i,
                     moscow(day, 0) + 600 * (i + 1),
                     Reason.RESUME,
-                    1800,
+                    30 * 60,
                 )
                 for i in range(60)
             )
@@ -348,26 +349,28 @@ def test_other_day_opened_from_scrolled_table_starts_with_its_newest_period() ->
 
 def test_period_removed_from_journal_disappears_from_open_window() -> None:
     # arrange: в 10:15 камера ошибочно увидела вернувшегося человека
-    sitting = FinishedPeriod(SITTING, moscow(28, 9), moscow(28, 10), Reason.LEFT, 90 * 60)
+    sitting = FinishedPeriod(SITTING, moscow(28, 9, 40), moscow(28, 10), Reason.LEFT, 30 * 60)
     days = {
         date(2026, 12, 28): make_records(
             sitting,
-            FinishedPeriod(AWAY, moscow(28, 10), moscow(28, 10, 15), Reason.RETURNED_CAMERA, 5400),
-            CurrentPeriod(SITTING, moscow(28, 10, 15), now=moscow(28, 10, 16), limit_s=5400),
+            FinishedPeriod(
+                AWAY, moscow(28, 10), moscow(28, 10, 15), Reason.RETURNED_CAMERA, 30 * 60
+            ),
+            CurrentPeriod(SITTING, moscow(28, 10, 15), now=moscow(28, 10, 16), limit_s=30 * 60),
         )
     }
     window = JournalWindow(days.__getitem__, lambda: date(2026, 12, 28), MOSCOW)
 
     # act: возвращения не было, и журнал продолжил прежнее отсутствие
     days[date(2026, 12, 28)] = make_records(
-        sitting, CurrentPeriod(AWAY, moscow(28, 10), now=moscow(28, 10, 20), limit_s=5400)
+        sitting, CurrentPeriod(AWAY, moscow(28, 10), now=moscow(28, 10, 20), limit_s=30 * 60)
     )
     window.refresh()
 
     # assert
     assert table_rows(window) == [
         ["Отсутствует", "10:00", "сейчас", "20 мин", "", ""],
-        ["Сидит", "09:00", "10:00", "1 ч 0 мин", "", "Вы отошли"],
+        ["Сидит", "09:40", "10:00", "20 мин", "", "Вы отошли"],
     ]
 
 
@@ -407,7 +410,9 @@ def test_shown_records_stay_with_explanation_while_journal_is_unreadable() -> No
     # arrange
     sitting = FinishedPeriod(SITTING, moscow(28, 9), moscow(28, 9, 20), Reason.LEFT, 30 * 60)
     away = CurrentPeriod(AWAY, moscow(28, 9, 20), now=moscow(28, 9, 30), limit_s=30 * 60)
-    days = {date(2026, 12, 28): DayRecords([sitting], DayTotals(1200, 0), wellbeing=None)}
+    days = {
+        date(2026, 12, 28): DayRecords([sitting], DayTotals(sat_s=1200, stood=0), wellbeing=None)
+    }
     window = JournalWindow(days.__getitem__, lambda: date(2026, 12, 28), MOSCOW)
     window.show()
 
@@ -415,13 +420,19 @@ def test_shown_records_stay_with_explanation_while_journal_is_unreadable() -> No
     days[date(2026, 12, 28)] = None
     window.refresh()
     unreadable = (visible_texts(window), table_rows(window))
-    days[date(2026, 12, 28)] = DayRecords([sitting, away], DayTotals(1200, 1), wellbeing=None)
+    days[date(2026, 12, 28)] = DayRecords(
+        [sitting, away], DayTotals(sat_s=1200, stood=1), wellbeing=None
+    )
     window.refresh()
     readable = (visible_texts(window), table_rows(window))
 
     # assert
     assert unreadable == (
-        ["Понедельник, 28 декабря 2026", "Сидели 20 мин, вставали 0 раз", UNREADABLE],
+        [
+            "Понедельник, 28 декабря 2026",
+            "Сидели 20 мин, вставали 0 раз",
+            "Журнал сейчас не читается, новых записей здесь пока нет",
+        ],
         [["Сидит", "09:00", "09:20", "20 мин", "", "Вы отошли"]],
     )
     assert readable == (
@@ -453,7 +464,7 @@ def test_day_that_cannot_be_read_does_not_replace_shown_one() -> None:
     assert visible_texts(window) == [
         "Понедельник, 28 декабря 2026",
         "Сидели 20 мин, вставали 1 раз",
-        UNREADABLE,
+        "Журнал сейчас не читается, новых записей здесь пока нет",
     ]
     assert table_rows(window) == [["Сидит", "09:00", "09:20", "20 мин", "", "Вы отошли"]]
 
@@ -474,7 +485,10 @@ def test_window_opened_while_journal_is_unreadable_says_so_and_fills_later() -> 
     window.refresh()
 
     # assert
-    assert unreadable == ["Понедельник, 28 декабря 2026", UNREADABLE]
+    assert unreadable == [
+        "Понедельник, 28 декабря 2026",
+        "Журнал сейчас не читается, новых записей здесь пока нет",
+    ]
     assert visible_texts(window) == [
         "Понедельник, 28 декабря 2026",
         "Сидели 20 мин, вставали 0 раз",

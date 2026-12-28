@@ -7,6 +7,7 @@ import gc
 import queue
 import sqlite3
 import threading
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from functools import partial
@@ -205,8 +206,12 @@ def open_desk(tmp_path: Path) -> Iterator[OpenDesk]:
 
 
 def find_window[W: QWidget](kind: type[W]) -> W:
-    """Окно вида kind, открытое сейчас."""
-    return {(type(w), w.isVisible()): w for w in QApplication.topLevelWidgets()}[kind, True]
+    """Единственное окно вида kind, открытое сейчас."""
+    windows = defaultdict(list)
+    for window in QApplication.topLevelWidgets():
+        windows[type(window), window.isVisible()].append(window)
+    [found] = windows[kind, True]
+    return found
 
 
 def count_windows(kind: type[QWidget]) -> int:
@@ -398,8 +403,8 @@ def test_answer_after_exit_does_not_reach_closed_journal(
 def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
     open_desk: OpenDesk,
 ) -> None:
-    # arrange: окна предупреждения закрыли оба монитора и стоят уже 2 минуты; без щелчка новое
-    # предупреждение пришло бы через 5 минут, потому что повтор считается от прежнего
+    # arrange: окна предупреждения закрыли оба монитора и стоят уже 2 минуты; если бы щелчок
+    # только закрывал их, новое пришло бы через 5 минут: повтор считался бы от прежнего
     desk = open_desk(Settings(mode=Mode.HARD, limit_min=1, repeat_min=7))
     desk.type_for(60)
     left, _ = windows_on_monitors()
@@ -425,8 +430,12 @@ def test_button_in_reminder_window_snoozes_reminder_for_time_written_on_it(
 
 
 def test_repeated_reminder_replaces_notification_and_adds_sound(open_desk: OpenDesk) -> None:
-    # arrange: звук у второго предупреждения есть только в режиме «По нарастающей»
-    desk = open_desk(Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1))
+    # arrange: в режиме «По нарастающей» первое предупреждение тихое, а второе со звуком, если
+    # он включён и нет звонка
+    desk = open_desk(
+        Settings(mode=Mode.ESCALATING, limit_min=1, repeat_min=1, sound_enabled=True),
+        in_call=lambda: False,
+    )
 
     # act
     desk.type_for(120)
@@ -443,6 +452,7 @@ def test_evening_question_is_answered_from_notification(open_desk: OpenDesk) -> 
     desk = open_desk(
         Settings(sound_enabled=True, evening_enabled=True, evening_time="18:30"),
         start=moscow(28, 18, 29),
+        in_call=lambda: False,
     )
     desk.type_for(60)
     [question] = desk.notifier.sent
@@ -500,8 +510,8 @@ def test_end_of_pause_in_menu_is_in_time_zone_of_program(open_desk: OpenDesk) ->
 def test_journal_window_opens_on_today_with_finished_and_current_periods(
     open_desk: OpenDesk,
 ) -> None:
-    # arrange: 23:00 в Москве, а во многих других поясах уже следующий день
-    desk = open_desk(Settings(limit_min=1), start=moscow(28, 23))
+    # arrange: в поясе программы, в Токио, уже час ночи 29-го, а в Москве и по UTC ещё 28-е
+    desk = open_desk(Settings(limit_min=1), start=moscow(28, 19), tz=ZoneInfo("Asia/Tokyo"))
     desk.type_for(180)
     desk.choose("До включения")
     desk.type_for(60)
@@ -512,16 +522,18 @@ def test_journal_window_opens_on_today_with_finished_and_current_periods(
     # assert
     window = find_window(JournalWindow)
     assert visible_texts(window) == [
-        "Понедельник, 28 декабря 2026",
+        "Вторник, 29 декабря 2026",
         "Сидели 3 мин, вставали 0 раз",
     ]
     assert table_rows(window) == [
-        ["Пауза", "23:03", "сейчас", "1 мин", "", ""],
-        ["Сидит", "23:00", "23:03", "3 мин", "2 мин", "Началась пауза"],
+        ["Пауза", "01:03", "сейчас", "1 мин", "", ""],
+        ["Сидит", "01:00", "01:03", "3 мин", "2 мин", "Началась пауза"],
     ]
 
 
-def test_open_journal_window_shows_new_records_by_itself(open_desk: OpenDesk) -> None:
+def test_open_journal_window_updates_current_sitting_and_its_excess_over_limit(
+    open_desk: OpenDesk,
+) -> None:
     # arrange
     desk = open_desk(Settings(limit_min=1), start=moscow(28, 12))
     desk.choose("Журнал…")
@@ -538,7 +550,7 @@ def test_open_journal_window_shows_new_records_by_itself(open_desk: OpenDesk) ->
     assert table_rows(window) == [["Сидит", "12:00", "сейчас", "2 мин", "1 мин", ""]]
 
 
-def test_journal_window_does_not_show_outdated_state_while_journal_is_locked(
+def test_journal_window_says_journal_is_behind_and_is_not_updated_from_incomplete_one(
     open_desk: OpenDesk,
 ) -> None:
     # arrange
@@ -547,7 +559,7 @@ def test_journal_window_does_not_show_outdated_state_while_journal_is_locked(
     desk.choose("Журнал…")
     window = find_window(JournalWindow)
 
-    # act: начало паузы не записано, и по журналу человек всё ещё сидит, уже 2 минуты
+    # act: пока журнал занят другой программой, начало паузы в него не записать
     with closing(sqlite3.connect(desk.db, isolation_level=None)) as other_program:
         other_program.execute("BEGIN IMMEDIATE")
         desk.choose("До включения")
@@ -556,7 +568,7 @@ def test_journal_window_does_not_show_outdated_state_while_journal_is_locked(
         other_program.execute("ROLLBACK")
     desk.type_for(5)
 
-    # assert
+    # assert: остаётся прочитанное до блокировки; по журналу без паузы сидение длилось бы уже 2 мин
     assert locked == (
         "Журнал сейчас не читается, новых записей здесь пока нет",
         [["Сидит", "12:00", "сейчас", "1 мин", "", ""]],

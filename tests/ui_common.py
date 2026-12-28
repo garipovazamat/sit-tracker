@@ -22,8 +22,19 @@ def make_status(
     stood: int = 0,
     mode: Mode = Mode.SOFT,
     paused_until: float | None = None,
+    wellbeing_unanswered: bool = False,
 ) -> Status:
-    return Status(state, minutes, limit_min, fault, today_s, stood, mode, paused_until)
+    return Status(
+        state,
+        minutes,
+        limit_min,
+        fault,
+        today_s,
+        stood,
+        mode,
+        paused_until,
+        wellbeing_unanswered,
+    )
 
 
 def label_texts(window: QWidget) -> list[str]:
