@@ -315,6 +315,37 @@ def test_new_period_is_seen_at_once_when_table_is_not_scrolled() -> None:
     assert first_visible_row(window) == ["Сидит", "10:00", "сейчас", "20 мин", "", ""]
 
 
+def test_other_day_opened_from_scrolled_table_starts_with_its_newest_period() -> None:
+    # arrange: в обоих днях по 60 пауз по 10 минут; сегодняшний день прокручен до самых старых
+    days = {
+        date(2026, 12, day): make_records(
+            *(
+                FinishedPeriod(
+                    PAUSED,
+                    moscow(day, 0) + 600 * i,
+                    moscow(day, 0) + 600 * (i + 1),
+                    Reason.RESUME,
+                    1800,
+                )
+                for i in range(60)
+            )
+        )
+        for day in (27, 28)
+    }
+    window = JournalWindow(days.__getitem__, lambda: date(2026, 12, 28), MOSCOW)
+    window.show()
+    scroll_bar = window.findChild(QTableWidget).verticalScrollBar()
+    scroll_bar.setValue(scroll_bar.maximum())
+
+    # act
+    click(window, "Назад")
+
+    # assert
+    assert visible_texts(window)[0] == "Воскресенье, 27 декабря 2026"
+    assert first_visible_row(window)[1] == "09:50"
+    assert len(table_rows(window)) == 60
+
+
 def test_period_removed_from_journal_disappears_from_open_window() -> None:
     # arrange: в 10:15 камера ошибочно увидела вернувшегося человека
     sitting = FinishedPeriod(SITTING, moscow(28, 9), moscow(28, 10), Reason.LEFT, 90 * 60)
