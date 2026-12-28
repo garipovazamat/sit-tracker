@@ -43,6 +43,8 @@ class JournalGuard:
             try:
                 self._unwritten[0]()
             except sqlite3.Error:
+                # Причина — в доступе к файлу, а не в самой записи: её значения строит
+                # программа, и ограничений, которые они нарушили бы, в таблицах нет.
                 self._log_first_failure()
                 self._write_failed = True
                 return

@@ -7,6 +7,7 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 from unittest.mock import Mock, call
@@ -107,8 +108,8 @@ class Desk:
             self.controller.step()
             self.answer(camera)
 
-    def be_still_without_camera_answer_until(self, moment: float) -> None:
-        """Ввода нет, начатые проверки камерой остаются без ответа."""
+    def poll_until(self, moment: float) -> None:
+        """Время идёт, контроллер опрашивается, а больше ничего не происходит."""
         for now in self._polls_until(moment):
             self.now = now
             self.controller.step()
@@ -138,12 +139,15 @@ def read_periods(path: Path) -> list[tuple[Any, ...]]:
 
 
 @contextmanager
-def periods_table_hidden(path: Path) -> Iterator[None]:
-    """Сбой журнала: чтение и запись периодов дают sqlite3.OperationalError."""
+def broken_journal(path: Path) -> Iterator[None]:
+    """Сбой журнала: чтение и запись любой таблицы дают sqlite3.OperationalError."""
     with closing(sqlite3.connect(path)) as other:
-        other.execute("ALTER TABLE periods RENAME TO hidden_periods")
+        tables = other.execute("SELECT name FROM sqlite_schema WHERE type = 'table'").fetchall()
+        for (table,) in tables:
+            other.execute(f"ALTER TABLE {table} RENAME TO hidden_{table}")
         yield
-        other.execute("ALTER TABLE hidden_periods RENAME TO periods")
+        for (table,) in tables:
+            other.execute(f"ALTER TABLE hidden_{table} RENAME TO {table}")
 
 
 def test_escalating_reminders_are_shown_and_recorded(journal: Journal, db_path: Path) -> None:
@@ -192,10 +196,11 @@ def test_window_closes_and_reminder_is_marked_stood_when_user_leaves(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30, confirm_min=1, mode=Mode.HARD))
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.HARD))
     desk.type_until(1800)
 
-    # act: при открытом окне первая проверка через 20 с без ввода, ещё три — через 20 с
+    # act: при открытом окне трекер просит первую проверку через 20 с без ввода вместо 2 минут;
+    # ещё три, с шагом 20 с, подтверждают уход
     desk.be_still_until(1880, camera=EMPTY)
 
     # assert
@@ -208,11 +213,14 @@ def test_window_closes_and_reminder_is_marked_stood_when_user_leaves(
 
 def test_snoozed_reminder_stays_snoozed_when_user_leaves(journal: Journal, db_path: Path) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.HARD))
+    desk = Desk(
+        journal,
+        Settings(limit_min=30, repeat_min=5, camera_after_min=2, confirm_min=1, mode=Mode.HARD),
+    )
     desk.type_until(1800)
     desk.controller.snooze()
 
-    # act: проверки в 1920, 1940, 1960 и 1980
+    # act: проверки в 1920, 1940, 1960 и 1980; следующее предупреждение было бы в 2100
     desk.be_still_until(1980, camera=EMPTY)
 
     # assert
@@ -222,14 +230,21 @@ def test_snoozed_reminder_stays_snoozed_when_user_leaves(journal: Journal, db_pa
 
 def test_reminders_start_over_after_return(journal: Journal) -> None:
     # arrange: предупреждение на 30-й минуте, потом человек ушёл
-    desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=Mode.ESCALATING))
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30, repeat_min=5, camera_after_min=2, confirm_min=1, mode=Mode.ESCALATING
+        ),
+    )
     desk.type_until(1800)
     desk.be_still_until(2400, camera=EMPTY)
+    state_before_return = desk.view.status.state
 
     # act: вернулся в 2405 и сидит ещё 30 минут
     desk.type_until(2405 + 1800)
 
     # assert
+    assert state_before_return is AWAY
     assert desk.view.shown == [Notification(30, sound=False), Notification(30, sound=False)]
 
 
@@ -249,11 +264,15 @@ def test_reminder_waits_while_leaving_is_being_confirmed(journal: Journal) -> No
 
 
 @pytest.mark.parametrize(
-    "mode",
-    [pytest.param(Mode.ESCALATING, id="escalating"), pytest.param(Mode.HARD, id="hard")],
+    ("mode", "asked_about_call"),
+    [
+        # Первое предупреждение здесь и без звонка тихое.
+        pytest.param(Mode.ESCALATING, [35 * 60, 40 * 60], id="escalating"),
+        pytest.param(Mode.HARD, [30 * 60, 35 * 60, 40 * 60], id="hard"),
+    ],
 )
 def test_every_reminder_during_call_is_quiet_notification(
-    journal: Journal, db_path: Path, mode: Mode
+    journal: Journal, db_path: Path, mode: Mode, asked_about_call: list[float]
 ) -> None:
     # arrange
     desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=mode))
@@ -268,8 +287,14 @@ def test_every_reminder_during_call_is_quiet_notification(
         Notification(35, sound=False),
         Notification(40, sound=False),
     ]
-    assert read(db_path, "SELECT level FROM reminders") == [("notify",), ("notify",), ("notify",)]
-    assert set(desk.asked_about_call) <= {30 * 60, 35 * 60, 40 * 60}
+    assert read(db_path, "SELECT level FROM reminders ORDER BY id") == [
+        ("notify",),
+        ("notify",),
+        ("notify",),
+    ]
+    # Вопрос о звонке запускает чужую программу и держит интерфейс, поэтому он задаётся, только
+    # когда наступило предупреждение громче тихого уведомления.
+    assert desk.asked_about_call == asked_about_call
 
 
 def test_camera_answer_is_recorded_with_time_when_check_started(
@@ -277,7 +302,7 @@ def test_camera_answer_is_recorded_with_time_when_check_started(
 ) -> None:
     # arrange
     desk = Desk(journal, Settings(camera_after_min=2))
-    desk.be_still_without_camera_answer_until(120)
+    desk.poll_until(120)
 
     # act
     desk.now = 122
@@ -296,36 +321,36 @@ def test_empty_answer_is_ignored_when_user_typed_during_check(
     desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
     desk.type_until(600)
     desk.be_still_until(775, camera=EMPTY)
-    desk.be_still_without_camera_answer_until(780)
+    desk.poll_until(780)
 
     # act: ввод в 783, ответ камеры в 784, и только потом опрос, в 789
     desk.last_input = 783
     desk.now = 784
     desk.answer(EMPTY)
-    desk.be_still_without_camera_answer_until(899)
+    desk.poll_until(899)
 
     # assert: засчитанный ответ «никого» вызвал бы новую проверку через 20 с, а без него она
     # будет через 2 минуты после ввода, в 903
     assert desk.checks_started == [720, 740, 760, 780]
     assert desk.view.status.state is SITTING
-    assert read(db_path, "SELECT kind, started_at, ended_at FROM periods") == [("sitting", 0, None)]
+    assert read_periods(db_path) == [("sitting", 0, None, None)]
 
 
-def test_hung_camera_is_fault_and_absence_after_15_minutes_without_second_check(
+def test_hung_camera_is_fault_in_15_seconds_and_absence_15_minutes_after_last_input(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange: проверка начата в 720 и не отвечает
-    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1))
+    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1, no_input_limit_min=120))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(730)
+    desk.poll_until(730)
     fault_before_timeout = desk.view.status.fault
 
-    # act: ответа нет 15 с, а потом и 15 минут после последнего ввода
-    desk.be_still_without_camera_answer_until(735)
+    # act: сначала проходит 15 с без ответа, потом 15 минут после последнего ввода в 600
+    desk.poll_until(735)
     fault_after_timeout = desk.view.status.fault
-    desk.be_still_without_camera_answer_until(1500)
+    desk.poll_until(1500)
 
-    # assert
+    # assert: пока первая проверка не вернулась, вторая не начинается
     assert (fault_before_timeout, fault_after_timeout) == (False, True)
     assert desk.checks_started == [720]
     assert read(db_path, "SELECT at, result, confidence, seconds FROM camera_checks") == [
@@ -336,14 +361,14 @@ def test_hung_camera_is_fault_and_absence_after_15_minutes_without_second_check(
 
 def test_hung_camera_is_fault_even_when_user_types_again(journal: Journal, db_path: Path) -> None:
     # arrange: проверка начата в 720 и не отвечает, а человек снова печатает до 735
-    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1))
+    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1, no_input_limit_min=120))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(720)
+    desk.poll_until(720)
     desk.type_until(735)
     fault_while_typing = desk.view.status.fault
 
     # act: ввода больше нет 15 минут
-    desk.be_still_without_camera_answer_until(735 + 15 * 60)
+    desk.poll_until(735 + 15 * 60)
 
     # assert
     assert fault_while_typing is True
@@ -353,28 +378,32 @@ def test_hung_camera_is_fault_even_when_user_types_again(journal: Journal, db_pa
 def test_late_answer_of_hung_camera_is_not_presence_but_allows_next_check(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange: проверка начата в 720, в 735 признана зависшей; пока она висит, трекер
-    # просит камеру раз в минуту: в 795, 855, 915
-    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1))
+    # arrange: проверка начата в 720, в 735 признана зависшей; трекер просит камеру каждую
+    # минуту, но в 795 и 855 новая проверка не начинается: прежняя ещё не вернулась
+    desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1, no_input_limit_min=120))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(900)
+    desk.poll_until(900)
 
     # act: камера ожила и сообщила, что в 720 видела человека
     desk.answer(PERSON)
-    desk.be_still_without_camera_answer_until(1500)
+    desk.poll_until(1500)
 
-    # assert: 15 минут отсчитаны от последнего ввода в 600, а не от опоздавшего ответа
+    # assert: следующая просьба трекера, в 915, уже выполнена; уход через 15 минут после
+    # последнего ввода в 600, а не после опоздавшего ответа
     assert desk.checks_started == [720, 915]
     assert read_periods(db_path) == [("sitting", 0, 600, "camera_fault"), ("away", 600, None, None)]
 
 
-def test_check_answered_immediately_does_not_block_next_check(journal: Journal) -> None:
-    # arrange: моделей нет, поэтому ответ приходит, не дожидаясь конца start_check
+def test_unavailable_camera_answered_at_once_is_fault_and_does_not_block_next_check(
+    journal: Journal,
+) -> None:
+    # arrange: модели распознавания не скачаны, проверять нечем, и программа отвечает
+    # «недоступна» прямо из start_check, не начиная проверку
     desk = Desk(journal, Settings(camera_after_min=2, camera_every_min=1))
     desk.start_check = lambda done: done(CheckResult(UNAVAILABLE, confidence=None, seconds=0.0))
 
     # act
-    desk.be_still_without_camera_answer_until(240)
+    desk.poll_until(240)
 
     # assert
     assert desk.checks_started == [120, 180, 240]
@@ -385,14 +414,15 @@ def test_sleep_during_camera_check_is_not_sitting(journal: Journal, db_path: Pat
     # arrange: последний ввод в 600, проверка начата в 720, и компьютер сразу уснул на час
     desk = Desk(journal, Settings(camera_after_min=2))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(720)
+    desk.poll_until(720)
 
     # act: ответ проверки приходит раньше первого опроса после сна
     desk.now = 720 + 3600
     desk.answer(PERSON)
-    desk.be_still_without_camera_answer_until(720 + 3605)
+    desk.poll_until(720 + 3605)
 
-    # assert
+    # assert: ответ, полученный уже после сна, отброшен целиком и не подтверждает даже 720,
+    # когда проверка началась; последнее подтверждение — ввод в 600
     assert read_periods(db_path) == [("sitting", 0, 600, "sleep"), ("away", 600, None, None)]
 
 
@@ -400,11 +430,11 @@ def test_check_interrupted_by_sleep_is_not_hung(journal: Journal, db_path: Path)
     # arrange: проверка начата в 720, и компьютер сразу уснул на час
     desk = Desk(journal, Settings(camera_after_min=2))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(720)
+    desk.poll_until(720)
 
     # act: первый опрос после сна приходит раньше ответа проверки
     desk.now = 720 + 3600
-    desk.be_still_without_camera_answer_until(720 + 3605)
+    desk.poll_until(720 + 3605)
     fault_before_answer = desk.view.status.fault
     desk.answer(PERSON)
 
@@ -417,7 +447,7 @@ def test_check_interrupted_by_sleep_is_not_hung(journal: Journal, db_path: Path)
     ("command", "periods_after_sitting"),
     [
         pytest.param(
-            lambda controller: controller.pause(None),
+            lambda controller: controller.pause(minutes=None),
             [("away", 600, 4200, "pause"), ("paused", 4200, None, None)],
             id="pause",
         ),
@@ -445,18 +475,18 @@ def test_command_given_right_after_sleep_does_not_count_sleep_as_sitting(
 
 
 def test_idle_time_unknown_for_minute_is_fault_until_known_again(journal: Journal) -> None:
-    # arrange
+    # arrange: до первой проверки камерой ещё далеко, и неисправность не из-за неё
     desk = Desk(journal, Settings(camera_after_min=10))
     desk.type_until(100)
 
     # act: с опроса в 105 время без ввода неизвестно, в 170 оно снова известно
     desk.idle = lambda: None
-    desk.be_still_without_camera_answer_until(150)
+    desk.poll_until(150)
     fault_before_minute = desk.view.status.fault
-    desk.be_still_without_camera_answer_until(165)
+    desk.poll_until(165)
     fault_after_minute = desk.view.status.fault
     desk.idle = lambda: 70
-    desk.be_still_without_camera_answer_until(170)
+    desk.poll_until(170)
     fault_when_known = desk.view.status.fault
 
     # assert
@@ -467,11 +497,11 @@ def test_lowered_limit_reminds_at_once_and_is_recorded_for_current_sitting(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30))
+    desk = Desk(journal, Settings(limit_min=30, mode=Mode.SOFT))
     desk.type_until(15 * 60)
 
     # act
-    desk.controller.apply_settings(Settings(limit_min=10))
+    desk.controller.apply_settings(Settings(limit_min=10, mode=Mode.SOFT))
     shown_limit = desk.view.status.limit_min
     desk.controller.quit()
 
@@ -490,13 +520,13 @@ def test_new_camera_delay_applies_without_restart(journal: Journal) -> None:
 
     # act
     desk.controller.apply_settings(Settings(camera_after_min=5))
-    desk.be_still_without_camera_answer_until(900)
+    desk.poll_until(900)
 
     # assert
     assert desk.checks_started == [900]
 
 
-def test_new_settings_close_window_opened_by_old_ones(journal: Journal) -> None:
+def test_new_settings_close_window_and_next_one_follows_new_limit(journal: Journal) -> None:
     # arrange
     desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=Mode.HARD))
     desk.type_until(1800)
@@ -514,30 +544,42 @@ def test_new_settings_close_window_opened_by_old_ones(journal: Journal) -> None:
 def test_settings_history_begins_with_all_values_and_then_gets_only_changed(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange
-    desk = Desk(journal, Settings(limit_min=30, mode=Mode.SOFT, camera=None))
+    # arrange: все значения отличаются от значений по умолчанию
+    settings = Settings(
+        limit_min=40,
+        repeat_min=7,
+        camera_after_min=3,
+        camera_every_min=2,
+        confirm_min=1.5,
+        no_input_limit_min=90,
+        mode=Mode.HARD,
+        camera="Trust",
+        evening_enabled=False,
+        evening_time="19:15",
+    )
+    desk = Desk(journal, settings)
     desk.type_until(900)
 
     # act
-    desk.controller.apply_settings(Settings(limit_min=45, mode=Mode.SOFT, camera=None))
+    desk.controller.apply_settings(replace(settings, limit_min=45))
 
     # assert
     assert read(db_path, "SELECT at, name, value FROM settings_history ORDER BY rowid") == [
-        (0, "limit_min", "30"),
-        (0, "repeat_min", "5"),
-        (0, "camera_after_min", "2"),
-        (0, "camera_every_min", "1"),
-        (0, "confirm_min", "1"),
-        (0, "no_input_limit_min", "120"),
-        (0, "mode", "soft"),
-        (0, "camera", ""),
-        (0, "evening_enabled", "true"),
-        (0, "evening_time", "18:30"),
+        (0, "limit_min", "40"),
+        (0, "repeat_min", "7"),
+        (0, "camera_after_min", "3"),
+        (0, "camera_every_min", "2"),
+        (0, "confirm_min", "1.5"),
+        (0, "no_input_limit_min", "90"),
+        (0, "mode", "hard"),
+        (0, "camera", "Trust"),
+        (0, "evening_enabled", "false"),
+        (0, "evening_time", "19:15"),
         (900, "limit_min", "45"),
     ]
 
 
-def test_pause_closes_window_and_sitting_starts_from_zero_when_it_expires(
+def test_pause_closes_window_and_sitting_starts_from_zero_after_pause_expires(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange
@@ -545,7 +587,7 @@ def test_pause_closes_window_and_sitting_starts_from_zero_when_it_expires(
     desk.type_until(1800)
 
     # act
-    desk.controller.pause(30)
+    desk.controller.pause(minutes=30)
     open_after_pause = desk.view.window_is_open
     paused = desk.view.status
     desk.type_until(3600 + 1800)
@@ -567,7 +609,7 @@ def test_leaving_after_manual_resume_does_not_mark_reminder_given_before_pause(
     # arrange: предупреждение в 1800 осталось без реакции
     desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1))
     desk.type_until(1800)
-    desk.controller.pause(None)
+    desk.controller.pause(minutes=None)
     desk.type_until(1900)
 
     # act: проверки в 2050, 2070, 2090 и 2110
@@ -602,7 +644,7 @@ def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) 
     # arrange: сидел с 23:50 до 00:10, вернулся в 00:20:05
     desk = Desk(
         journal,
-        Settings(limit_min=40, mode=Mode.ESCALATING, evening_enabled=False),
+        Settings(limit_min=40, camera_after_min=2, confirm_min=1, mode=Mode.ESCALATING),
         start=moscow(26, 23, 50),
     )
     desk.type_until(moscow(27, 0, 10))
@@ -611,7 +653,7 @@ def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) 
     # act
     desk.type_until(moscow(27, 0, 45))
 
-    # assert: за 27 декабря — 10 минут после полуночи и 24 мин 55 с после возвращения
+    # assert: за 27 декабря — 10 минут после полуночи и 24 мин 55 с после возвращения, один уход
     assert desk.view.status == Status(
         state=SITTING,
         minutes=24,
@@ -642,26 +684,31 @@ def test_evening_question_is_asked_once_at_set_time(journal: Journal) -> None:
     assert (before_time, at_time, half_hour_later) == (0, 1, 1)
 
 
-def test_evening_question_is_not_repeated_after_restart_on_same_day(journal: Journal) -> None:
+def test_evening_question_is_asked_once_a_day_across_restarts(journal: Journal) -> None:
     # arrange
     settings = Settings(evening_enabled=True, evening_time="18:30")
-    desk = Desk(journal, settings, start=moscow(26, 18, 25))
-    desk.type_until(moscow(26, 18, 35))
-    desk.controller.quit()
+    first = Desk(journal, settings, start=moscow(26, 18, 25))
+    first.type_until(moscow(26, 18, 35))
+    first.controller.quit()
 
-    # act
-    restarted = Desk(journal, settings, start=moscow(26, 18, 40))
-    restarted.type_until(moscow(26, 18, 45))
+    # act: второй запуск в тот же вечер, третий на следующий
+    same_evening = Desk(journal, settings, start=moscow(26, 18, 40))
+    same_evening.type_until(moscow(26, 18, 45))
+    same_evening.controller.quit()
+    next_evening = Desk(journal, settings, start=moscow(27, 18, 25))
+    next_evening.type_until(moscow(27, 18, 35))
 
     # assert
-    assert (desk.view.questions, restarted.view.questions) == (1, 0)
+    assert first.view.questions == 1
+    assert same_evening.view.questions == 0
+    assert next_evening.view.questions == 1
 
 
 def test_evening_question_waits_until_user_is_surely_present(journal: Journal) -> None:
-    # arrange: последний ввод в 18:27:55, поэтому в 18:30 уход уже подтверждается
+    # arrange: последний ввод в 18:27:55, поэтому подтверждение ухода идёт с 18:29:55 до 18:30:55
     desk = Desk(
         journal,
-        Settings(camera_after_min=2, evening_enabled=True, evening_time="18:30"),
+        Settings(camera_after_min=2, confirm_min=1, evening_enabled=True, evening_time="18:30"),
         start=moscow(26, 18, 0),
     )
     desk.type_until(moscow(26, 18, 27) + 55)
@@ -678,16 +725,19 @@ def test_evening_question_waits_until_user_is_surely_present(journal: Journal) -
 def test_wellbeing_answered_after_midnight_belongs_to_day_of_question(
     journal: Journal, db_path: Path
 ) -> None:
-    # arrange
+    # arrange: 18:30 уже прошло, поэтому вопрос задан сразу после запуска
     desk = Desk(
         journal, Settings(evening_enabled=True, evening_time="18:30"), start=moscow(26, 23, 50)
     )
+    desk.type_until(moscow(26, 23, 51))
+    questions_before_midnight = desk.view.questions
     desk.type_until(moscow(27, 0, 10))
 
     # act
     desk.controller.save_wellbeing(back=3, neck=5, head=0)
 
     # assert
+    assert questions_before_midnight == 1
     assert read(db_path, "SELECT day, back, neck, head, answered_at FROM wellbeing") == [
         ("2026-12-26", 3, 5, 0, moscow(27, 0, 10))
     ]
@@ -697,7 +747,7 @@ def test_crash_while_sitting_leaves_only_confirmed_time(journal: Journal, db_pat
     # arrange: последний ввод в 600; камера включилась бы только в 720
     desk = Desk(journal, Settings(camera_after_min=2))
     desk.type_until(600)
-    desk.be_still_without_camera_answer_until(715)
+    desk.poll_until(715)
 
     # act: программу убили, следующий запуск открывает журнал
     with closing(Journal(db_path)):
@@ -707,7 +757,9 @@ def test_crash_while_sitting_leaves_only_confirmed_time(journal: Journal, db_pat
     assert periods == [("sitting", 0, 600, "crash")]
 
 
-def test_crash_while_away_keeps_absence_until_last_minute(journal: Journal, db_path: Path) -> None:
+def test_crash_while_away_ends_absence_at_last_recorded_minute(
+    journal: Journal, db_path: Path
+) -> None:
     # arrange: уход в 600 подтверждён в 780
     desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
     desk.type_until(600)
@@ -721,49 +773,77 @@ def test_crash_while_away_keeps_absence_until_last_minute(journal: Journal, db_p
     assert periods == [("sitting", 0, 600, "left"), ("away", 600, 960, "crash")]
 
 
-def test_periods_missed_during_journal_failure_are_written_in_order_after_it(
+def test_journal_failure_is_visible_and_does_not_stop_tracking(
     journal: Journal, db_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # arrange
+    desk = Desk(journal, Settings())
+    desk.type_until(600)
+
+    # act
+    with broken_journal(db_path):
+        desk.type_until(900)
+        during_failure = desk.view.status
+    desk.type_until(905)
+    after_failure = desk.view.status
+
+    # assert: в логе одна ошибка, хотя журнал недоступен на каждом из 60 опросов
+    assert (during_failure.minutes, during_failure.fault) == (15, True)
+    assert after_failure.fault is False
+    assert [record.levelno for record in caplog.records] == [logging.ERROR]
+
+
+def test_periods_missed_during_journal_failure_are_written_in_order_after_it(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange
+    desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
+    desk.type_until(600)
+
+    # act: во время сбоя человек ушёл и вернулся
+    with broken_journal(db_path):
+        desk.be_still_until(1000, camera=EMPTY)
+        desk.type_until(1500)
+    desk.type_until(1505)
+
+    # assert
+    assert read_periods(db_path) == [
+        ("sitting", 0, 600, "left"),
+        ("away", 600, 1005, "returned"),
+        ("sitting", 1005, None, None),
+    ]
+
+
+def test_period_missed_during_journal_failure_keeps_limit_in_force_when_it_ended(
+    journal: Journal, db_path: Path
 ) -> None:
     # arrange
     desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1))
     desk.type_until(600)
 
-    # act: во время сбоя человек ушёл, порог сменили с 30 минут на 45, человек вернулся
-    with periods_table_hidden(db_path):
+    # act: во время сбоя человек ушёл при пороге 30 минут, и только потом порог сменили на 45
+    with broken_journal(db_path):
         desk.be_still_until(1000, camera=EMPTY)
         desk.controller.apply_settings(Settings(limit_min=45, camera_after_min=2, confirm_min=1))
-        desk.type_until(1500)
-        during_failure = desk.view.status
-    desk.type_until(1505)
-    after_failure = desk.view.status
+    desk.be_still_until(1005, camera=EMPTY)
 
-    # assert: с 1005 до 1500 прошло 8 минут 15 секунд; порог у каждого периода — тот, что
-    # действовал, когда период кончился
-    assert (during_failure.state, during_failure.minutes, during_failure.fault) == (
-        SITTING,
-        8,
-        True,
-    )
-    assert read(
-        db_path, "SELECT kind, started_at, ended_at, end_reason, limit_s FROM periods ORDER BY id"
-    ) == [
-        ("sitting", 0, 600, "left", 1800),
-        ("away", 600, 1005, "returned", 2700),
-        ("sitting", 1005, None, None, 2700),
+    # assert
+    assert read(db_path, "SELECT started_at, ended_at, limit_s FROM periods ORDER BY id") == [
+        (0, 600, 30 * 60),
+        (600, None, 30 * 60),
     ]
-    assert (after_failure.fault, after_failure.today_s, after_failure.stood) == (False, 1100, 1)
-    assert [record.levelno for record in caplog.records].count(logging.ERROR) == 1
 
 
 def test_reaction_to_reminder_shown_during_journal_failure_is_not_lost(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange
-    desk = Desk(journal, Settings(limit_min=30, confirm_min=1, mode=Mode.HARD))
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.HARD))
     desk.type_until(1700)
 
-    # act: во время сбоя открылось окно и человек ушёл
-    with periods_table_hidden(db_path):
+    # act: во время сбоя открылось окно и человек ушёл; при открытом окне проверки начинаются
+    # через 20 с без ввода вместо 2 минут, и уход подтверждён в 1880
+    with broken_journal(db_path):
         desk.type_until(1800)
         desk.be_still_until(1880, camera=EMPTY)
     desk.be_still_until(1885, camera=EMPTY)
@@ -784,12 +864,13 @@ def test_long_journal_failure_does_not_pile_up_moments_of_work(
     desk.type_until(600)
 
     # act: сбой длится почти час, потом первый опрос после него
-    with periods_table_hidden(db_path):
+    with broken_journal(db_path):
         desk.be_still_until(4000, camera=EMPTY)
     alive.reset_mock()
     desk.be_still_until(4005, camera=EMPTY)
 
-    # assert: дописан момент, на котором запись сорвалась, и сразу текущий
+    # assert: дописан момент, который не удалось записать в начале сбоя, — последнее
+    # подтверждение, ввод в 600, — и сразу текущий
     assert alive.call_args_list == [call(600), call(4005)]
 
 
@@ -815,13 +896,11 @@ def test_day_total_stops_while_other_program_locks_journal_and_is_right_after_it
     assert (unlocked.state, unlocked.today_s, unlocked.fault) == (AWAY, 600, False)
 
 
-def test_quit_writes_everything_missed_during_journal_failure(
-    journal: Journal, db_path: Path
-) -> None:
+def test_quit_writes_periods_missed_during_journal_failure(journal: Journal, db_path: Path) -> None:
     # arrange: человек ушёл во время сбоя, опроса после сбоя ещё не было
     desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
     desk.type_until(600)
-    with periods_table_hidden(db_path):
+    with broken_journal(db_path):
         desk.be_still_until(1000, camera=EMPTY)
 
     # act
