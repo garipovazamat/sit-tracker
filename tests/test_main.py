@@ -51,7 +51,7 @@ def leave_during_check():
     buttons = {found.text(): found for found in application.allWidgets()
                for found in found.findChildren(QPushButton)}
     buttons["Проверить камеру"].click()
-    HungCamera.started.wait()
+    assert HungCamera.started.wait(5), "проверка камерой не началась за 5 секунд"
     menu["Выход"].trigger()
 
 program.PersonDetector, program.CameraChecker = Detector, HungCamera
@@ -102,8 +102,15 @@ class Desktop:
     def wait_for_notification(self) -> str:
         """Номер процесса notify-send и его параметры для следующего уведомления."""
         ready, _, _ = select.select([self._shown], [], [], 5)
-        assert ready, "уведомления нет"
+        assert ready, "уведомления нет 5 секунд"
         return os.read(self._shown, 65536).decode()
+
+    def wait_for_exit(self, program: subprocess.Popen[bytes]) -> int:
+        """Код выхода программы."""
+        try:
+            return program.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail("программа не закончила работу за 10 секунд")
 
     @property
     def errors(self) -> str:
@@ -113,7 +120,7 @@ class Desktop:
     def close(self) -> None:
         for process in self._started:
             process.kill()
-            process.communicate()
+            process.communicate(timeout=10)
         sys.stderr.write(self.errors)  # видно, если тест упал
         os.close(self._shown)
 
@@ -137,7 +144,7 @@ def test_program_without_models_works_until_signal_and_ends_period(
 
     # act
     program.send_signal(request_to_leave)
-    code = program.wait(timeout=10)
+    code = desktop.wait_for_exit(program)
 
     # assert
     assert "uv run sit-tracker setup" in notification
@@ -156,7 +163,7 @@ def test_second_copy_reports_and_leaves_first_one_alone(desktop: Desktop) -> Non
     # act
     second = desktop.start(SIT_TRACKER)
     notification = desktop.wait_for_notification()
-    code = second.wait(timeout=10)
+    code = desktop.wait_for_exit(second)
 
     # assert: открывая журнал, вторая копия закрыла бы период первой как прерванный сбоем
     assert "Программа уже запущена" in notification
@@ -172,7 +179,7 @@ def test_program_starts_again_right_after_being_killed(desktop: Desktop) -> None
     killed = desktop.start(SIT_TRACKER)
     desktop.wait_for_notification()
     killed.kill()
-    killed.wait()
+    desktop.wait_for_exit(killed)
 
     # act
     started = desktop.start(SIT_TRACKER)
@@ -191,10 +198,12 @@ def test_exit_during_hung_check_is_immediate_and_leaves_nothing_behind(desktop: 
     notify_send, *_ = desktop.wait_for_notification().split()
 
     # act
-    program.communicate(b"\n", timeout=10)
+    program.stdin.write(b"\n")
+    program.stdin.flush()
+    code = desktop.wait_for_exit(program)
 
     # assert
-    assert program.returncode == 0
+    assert code == 0
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
         ("sitting", "quit")
     ]

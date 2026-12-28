@@ -45,6 +45,9 @@ pythonpath = ["tests"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 xfail_strict = true
 filterwarnings = ["error"]
+# Зависший тест не держит прогон: pytest печатает стеки всех потоков и завершается.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
 
 [dependency-groups]
 dev = [

@@ -3,6 +3,7 @@
 Поддельные — ход времени, ввод, камера, уведомления и окно выбора папки.
 """
 
+import gc
 import queue
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -74,6 +75,7 @@ class RunningCheck:
         """Заканчивает проверку и даёт программе получить ответ."""
         self._result.put(CheckResult(check, confidence=None, seconds=1.0, frame=frame))
         self._thread.join(timeout=5)
+        assert not self._thread.is_alive(), "проверка камерой не закончилась за 5 секунд"
         QCoreApplication.processEvents()
 
 
@@ -88,7 +90,10 @@ class FakeCamera:
 
     def next_check(self) -> RunningCheck:
         """Очередная проверка, которую начала программа."""
-        return self._started.get(timeout=5)
+        try:
+            return self._started.get(timeout=5)
+        except queue.Empty:
+            pytest.fail("программа не начала проверку камерой за 5 секунд")
 
 
 class FakeFolderDialog(QDialog):
@@ -173,8 +178,11 @@ def open_desk(tmp_path: Path) -> Iterator[OpenDesk]:
         return opened[-1]
 
     yield open_one
-    for desk in opened:
-        desk.close()
+    while opened:
+        opened.pop().close()
+    # Контроллер и программа ссылаются друг на друга. Без этой уборки сборщик мусора удалил бы
+    # окна программы посреди другого теста, а то и в потоке камеры.
+    gc.collect()
 
 
 def find_window[W: QWidget](kind: type[W]) -> W:
