@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from common import read
-from sit_tracker.settings import data_dir
+from sit_tracker.settings import Settings, config_dir, data_dir, save
 
 SIT_TRACKER = Path(sys.executable).with_name("sit-tracker")
 """Команда, которую ставит uv sync."""
@@ -44,6 +44,7 @@ class Detector:
         self.find = None
 
 def leave_during_check():
+    input()  # тест разрешает продолжать
     widgets = application.allWidgets()
     menu = {item.text(): item for widget in widgets for item in widget.actions()}
     menu["Настройки…"].trigger()
@@ -66,22 +67,35 @@ class Desktop:
     def __init__(self, folder: Path) -> None:
         self._folder = folder
         (folder / "stdbuf").symlink_to(shutil.which("stdbuf"))
-        shown = folder / "shown"
-        os.mkfifo(shown)
+        os.mkfifo(folder / "shown")
+        os.mkfifo(folder / "answer")
         # Открыт и на запись, иначе открытие ждало бы первого уведомления.
-        self._shown = os.open(shown, os.O_RDWR)
-        notify_send = folder / "notify-send"
-        notify_send.write_text(f"#!/bin/sh\necho \"$*\" > '{shown}'\necho 7\n", encoding="utf-8")
-        notify_send.chmod(0o755)
+        self._shown = os.open(folder / "shown", os.O_RDWR)
+        self._install_notify_send("")
         self._started: list[subprocess.Popen[bytes]] = []
 
+    def keep_notifications_waiting(self) -> None:
+        """Следующие вызовы notify-send ждут нажатия, как настоящая программа, если есть кнопка."""
+        self._install_notify_send(f"read -r answer < '{self._folder}/answer'")
+
+    def _install_notify_send(self, last_command: str) -> None:
+        """Ставит программу, которая сообщает тесту свой номер процесса и параметры."""
+        program = self._folder / "notify-send"
+        program.write_text(
+            f"#!/bin/sh\necho \"$$ $*\" > '{self._folder}/shown'\necho 7\n{last_command}\n",
+            encoding="utf-8",
+        )
+        program.chmod(0o755)
+
     def start(self, *command: str | Path) -> subprocess.Popen[bytes]:
-        process = subprocess.Popen(command, env=os.environ | {"PATH": str(self._folder)})
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, env=os.environ | {"PATH": str(self._folder)}
+        )
         self._started.append(process)
         return process
 
     def wait_for_notification(self) -> str:
-        """Параметры notify-send, с которыми показано следующее уведомление."""
+        """Номер процесса notify-send и его параметры для следующего уведомления."""
         ready, _, _ = select.select([self._shown], [], [], 5)
         assert ready, "уведомления нет"
         return os.read(self._shown, 65536).decode()
@@ -89,7 +103,7 @@ class Desktop:
     def close(self) -> None:
         for process in self._started:
             process.kill()
-            process.wait()
+            process.communicate()
         os.close(self._shown)
 
 
@@ -157,13 +171,20 @@ def test_program_starts_again_right_after_being_killed(desktop: Desktop) -> None
     assert started.poll() is None
 
 
-def test_exit_does_not_wait_for_hung_camera(desktop: Desktop) -> None:
-    # act
+def test_exit_during_hung_check_is_immediate_and_leaves_nothing_behind(desktop: Desktop) -> None:
+    # arrange: сразу после запуска приходит вечерний вопрос, и его уведомление ждёт ответа
+    save(config_dir() / "settings.json", Settings(evening_enabled=True, evening_time="00:00"))
+    desktop.keep_notifications_waiting()
     program = desktop.start(sys.executable, "-c", LEAVE_DURING_CHECK)
-    code = program.wait(timeout=10)
+    notify_send, *_ = desktop.wait_for_notification().split()
+
+    # act
+    program.communicate(b"\n", timeout=10)
 
     # assert
-    assert code == 0
+    assert program.returncode == 0
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
         ("sitting", "quit")
     ]
+    assert not Path("/proc", notify_send).exists()
+    assert list(Path(os.environ["XDG_RUNTIME_DIR"]).iterdir()) == []
