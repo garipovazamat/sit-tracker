@@ -92,6 +92,22 @@ def test_failed_download_leaves_nothing(tmp_path: Path, opener: Mock) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_model_that_cannot_be_written_is_a_model_error(tmp_path: Path) -> None:
+    # arrange: в папку нельзя писать
+    folder = tmp_path / "models"
+    folder.mkdir(mode=0o500)
+    model = Model(
+        file="tiny.onnx",
+        url="https://example.test/models/tiny.onnx",
+        sha256=hashlib.sha256(b"weights").hexdigest(),
+    )
+    opener = Mock(return_value=io.BytesIO(b"weights"))
+
+    # act, assert
+    with pytest.raises(ModelError):
+        fetch(model, folder, opener=opener)
+
+
 def test_missing_or_different_file_is_not_a_model(tmp_path: Path) -> None:
     # arrange
     (tmp_path / "corrupted.onnx").write_bytes(b"garbage")

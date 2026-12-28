@@ -45,6 +45,22 @@ def test_device_opened_only_by_this_program_is_not_in_use(tmp_path: Path) -> Non
     assert in_use is False
 
 
+def test_files_closed_during_the_search_do_not_hide_the_device(tmp_path: Path) -> None:
+    # arrange: все файлы, кроме камеры, процесс закрыл, пока их перебирали; вместо исчезнувших
+    # ссылок здесь обычные файлы, их тоже нельзя прочитать как ссылку
+    files = tmp_path / "4242" / "fd"
+    files.mkdir(parents=True)
+    for closed in (0, 1, 2, 3, 4, 6, 7, 8, 9):
+        (files / str(closed)).touch()
+    (files / "5").symlink_to("/dev/video0")
+
+    # act
+    in_use = device_in_use("/dev/video0", proc=tmp_path)
+
+    # assert
+    assert in_use is True
+
+
 def test_mic_is_in_use_while_a_program_records() -> None:
     # arrange: у части объектов PipeWire info пустой
     dump = [

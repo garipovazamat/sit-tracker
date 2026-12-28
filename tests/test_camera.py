@@ -1,6 +1,7 @@
 """Список камер и проверка камерой с поддельной камерой, снимающей 4 кадра в секунду."""
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -235,6 +236,37 @@ def test_check_that_cannot_be_done_is_unavailable(cameras: Mock, find: Mock) -> 
 
     # assert
     assert (result.check, result.confidence) == (Check.UNAVAILABLE, None)
+
+
+def test_second_check_waits_until_the_first_is_over() -> None:
+    # arrange: пока включается камера Front, из другого потока запрошена проверка камеры Side
+    frames = [*WARMING_UP, shot(100), shot(100), shot(100), shot(100)]
+    camera = FakeCamera([*frames, *frames])
+    side_checks: list[Future[CheckResult]] = []
+    finished_too_early: set[Future[CheckResult]] = set()
+
+    def open_front() -> FakeCamera:
+        side_checks.append(pool.submit(checker.check, "Side"))
+        finished_too_early.update(wait(side_checks, timeout=0.05).done)
+        return camera
+
+    open_by_device = {"/dev/video0": open_front, "/dev/video2": lambda: camera}
+    checker = CameraChecker(
+        find=Mock(return_value=(True, 0.8)),
+        open_capture=lambda device: open_by_device[device](),
+        in_use=Mock(return_value=False),
+        cameras=lambda: [Camera("Front", "/dev/video0"), Camera("Side", "/dev/video2")],
+        clock=camera.clock,
+    )
+
+    # act
+    with ThreadPoolExecutor() as pool:
+        front = checker.check("Front")
+        side = side_checks[0].result(timeout=5)
+
+    # assert
+    assert finished_too_early == set()
+    assert [front.check, side.check] == [Check.PERSON, Check.PERSON]
 
 
 def test_frame_with_the_person_is_returned_only_on_request() -> None:
