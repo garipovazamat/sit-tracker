@@ -219,6 +219,22 @@ def test_sitting_through_midnight_is_one_period_split_between_local_days(
     ]
 
 
+def test_overnight_absence_is_standing_up_only_on_day_it_began(journal: Journal) -> None:
+    # arrange
+    journal.start(moscow(26, 22, 0), limit_s=1800)
+    journal.apply(Transition(moscow(26, 23, 0), Reason.LEFT, AWAY), limit_s=1800)
+    journal.apply(Transition(moscow(27, 9, 0), Reason.RETURNED, SITTING), limit_s=1800)
+
+    # act
+    totals = {
+        day: journal.day_totals(date(2026, 12, day), MOSCOW, now=moscow(27, 9, 30))
+        for day in (26, 27)
+    }
+
+    # assert
+    assert totals == {26: (60 * 60, 1), 27: (30 * 60, 0)}
+
+
 def test_day_with_clock_change_lasts_until_its_own_midnight(journal: Journal) -> None:
     # arrange: 25 октября в Берлине 25 часов, часы переводят назад
     journal.start(datetime(2026, 10, 25, 23, 0, tzinfo=BERLIN).timestamp(), limit_s=1800)
