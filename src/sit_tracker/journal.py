@@ -27,6 +27,8 @@ COMMIT;
 """Таблицы читают и другие программы, поэтому менять их можно только вместе с версией схемы."""
 _LAST_ASKED = "last_asked"
 """Ключ meta: день последнего вечернего вопроса."""
+_LOCK_WAIT_S = 0.5
+"""Сколько ждать, пока другая программа закончит запись: на это время замирает интерфейс."""
 
 
 class SchemaTooNewError(Exception):
@@ -238,7 +240,7 @@ class Journal:
 
 def _open_database(path: Path) -> sqlite3.Connection:
     """Подключается к базе; в новом файле создаёт таблицы, базу более новой версии отклоняет."""
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=_LOCK_WAIT_S)
     (version,) = db.execute("PRAGMA user_version").fetchone()
     if version > _SCHEMA_VERSION:
         # Иначе закрытие перенесёт в файл базы записи из -wal, оставшегося от убитой программы.
