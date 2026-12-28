@@ -85,7 +85,7 @@ def test_person_without_visible_face_is_found_when_light_shines_into_camera() ->
 
 
 @needs_models
-def test_picture_without_people_has_no_person() -> None:
+def test_cup_is_not_taken_for_person() -> None:
     # arrange: чашка на столе, саму чашку модель находит с уверенностью 0.84
     frame = load_image("coffee.png")
 

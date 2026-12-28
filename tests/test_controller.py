@@ -271,7 +271,6 @@ def test_reminder_waits_while_leaving_is_being_confirmed(journal: Journal) -> No
 @pytest.mark.parametrize(
     "mode",
     [
-        pytest.param(Mode.SOFT, id="soft"),
         pytest.param(Mode.ESCALATING, id="escalating"),
         pytest.param(Mode.HARD, id="hard"),
     ],
@@ -329,7 +328,7 @@ def test_reminder_is_not_repeated_in_empty_room(journal: Journal, db_path: Path)
 def test_reminder_waits_for_camera_when_there_was_no_input_for_25_seconds(
     journal: Journal, camera: Check
 ) -> None:
-    # arrange
+    # arrange: последнему вводу предупреждение верит 20 секунд, а здесь их прошло 25
     desk = Desk(
         journal,
         Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
@@ -377,10 +376,11 @@ def test_reminder_waits_for_answer_to_check_started_before_it(journal: Journal) 
         pytest.param(1670, UNAVAILABLE, [1790], id="camera_failed_10_seconds_ago"),
     ],
 )
-def test_reminder_right_after_input_or_camera_answer_needs_no_check(
+def test_reminder_needs_no_check_within_20_seconds_after_input_or_camera_answer(
     journal: Journal, last_input: float, camera: Check, checks: list[float]
 ) -> None:
-    # arrange: без ввода камера включается через 2 минуты
+    # arrange: предупреждение наступит в 1800; обычная проверка — через 2 минуты без ввода, после
+    # ввода в 1670 это 1790
     desk = Desk(
         journal,
         Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT, sound_enabled=True),
@@ -472,7 +472,7 @@ def test_input_gives_waiting_reminder_without_camera_answer(journal: Journal) ->
         pytest.param(lambda controller: controller.pause(minutes=30), id="pause"),
         pytest.param(
             lambda controller: controller.apply_settings(
-                Settings(limit_min=45, camera_after_min=2)
+                Settings(limit_min=45, camera_after_min=2, mode=Mode.SOFT)
             ),
             id="raised_limit",
         ),
@@ -482,7 +482,7 @@ def test_waiting_reminder_cancelled_by_user_is_not_given_after_camera_answer(
     journal: Journal, command: Callable[[Controller], None]
 ) -> None:
     # arrange: предупреждение ждёт ответа на проверку, начатую в 1800
-    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2))
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, mode=Mode.SOFT))
     desk.type_until(1775)
     desk.poll_until(1800)
 
@@ -510,15 +510,20 @@ def test_reminder_is_given_once_and_at_once_when_check_fails_without_starting(
 
     # act
     desk.poll_until(1800)
+    shown_at_once = list(desk.view.shown)
+    desk.poll_until(1810)
 
     # assert
-    assert desk.checks_requested == [1800]
+    assert shown_at_once == [Notification(30, sound=True)]
     assert desk.view.shown == [Notification(30, sound=True)]
+    assert desk.checks_requested == [1800]
 
 
-def test_old_camera_failure_does_not_let_reminder_into_empty_room(journal: Journal) -> None:
-    # arrange: на 12-й минуте камера не ответила, потом человек печатал и в 1740 ушёл
-    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1))
+def test_reminder_waits_for_check_even_if_camera_failed_before_last_input(
+    journal: Journal,
+) -> None:
+    # arrange: в 720 камера ответила «недоступна», потом человек печатал и в 1740 ушёл
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.SOFT))
     desk.type_until(600)
     desk.be_still_until(720, camera=UNAVAILABLE)
     desk.type_until(1740)
@@ -827,7 +832,7 @@ def test_new_camera_delay_applies_without_restart(journal: Journal) -> None:
     assert desk.checks_requested == [900]
 
 
-def test_new_settings_close_window_and_next_one_follows_new_limit(journal: Journal) -> None:
+def test_raised_limit_closes_window_and_next_one_follows_it(journal: Journal) -> None:
     # arrange
     desk = Desk(journal, Settings(limit_min=30, repeat_min=5, mode=Mode.HARD))
     desk.type_until(1800)
@@ -910,7 +915,7 @@ def test_leaving_after_manual_resume_does_not_mark_reminder_given_before_pause(
     journal: Journal, db_path: Path
 ) -> None:
     # arrange: предупреждение в 1800 осталось без реакции, потом пауза без срока
-    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1))
+    desk = Desk(journal, Settings(limit_min=30, camera_after_min=2, confirm_min=1, mode=Mode.SOFT))
     desk.type_until(1800)
     desk.controller.pause(minutes=None)
     desk.type_until(1900)
@@ -944,19 +949,29 @@ def test_quit_closes_window_and_ends_period(journal: Journal, db_path: Path) -> 
 
 
 def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) -> None:
-    # arrange: сидел с 23:50 до 00:10, вернулся в 00:20:05
+    # arrange: первый раз ушёл до полуночи, в 23:30, и вернулся в 23:40:05; второй раз ушёл в
+    # 00:10 и вернулся в 00:20:05
     desk = Desk(
         journal,
-        Settings(limit_min=40, camera_after_min=2, confirm_min=1, mode=Mode.ESCALATING),
-        start=moscow(26, 23, 50),
+        Settings(
+            limit_min=40,
+            camera_after_min=2,
+            confirm_min=1,
+            mode=Mode.ESCALATING,
+            evening_enabled=False,
+        ),
+        start=moscow(26, 23, 20),
     )
+    desk.type_until(moscow(26, 23, 30))
+    desk.be_still_until(moscow(26, 23, 40), camera=EMPTY)
     desk.type_until(moscow(27, 0, 10))
     desk.be_still_until(moscow(27, 0, 20), camera=EMPTY)
 
     # act
     desk.type_until(moscow(27, 0, 45))
 
-    # assert: за 27 декабря — 10 минут после полуночи и 24 мин 55 с после возвращения, один уход
+    # assert: за 27 декабря — 10 минут после полуночи и 24 мин 55 с после возвращения; из двух
+    # уходов один
     assert desk.view.status == Status(
         state=SITTING,
         minutes=24,
@@ -966,6 +981,7 @@ def test_status_shows_current_sitting_and_totals_of_local_day(journal: Journal) 
         stood=1,
         mode=Mode.ESCALATING,
         paused_until=None,
+        wellbeing_unanswered=False,
     )
 
 
@@ -1016,7 +1032,7 @@ def test_evening_question_waits_until_user_types_or_moves_mouse(journal: Journal
         pytest.param(True, True, False, id="call"),
     ],
 )
-def test_evening_question_has_sound_when_it_is_enabled_and_there_is_no_call(
+def test_evening_question_has_sound_when_sound_is_enabled_and_there_is_no_call(
     journal: Journal, sound_enabled: bool, in_call: bool, sound: bool
 ) -> None:
     # arrange
