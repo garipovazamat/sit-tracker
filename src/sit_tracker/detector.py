@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from cv2.typing import MatLike
+from numpy.typing import NDArray
 
 from sit_tracker.models import FACE, PERSON, Model, ModelError, verified
 
@@ -24,7 +25,8 @@ _NET_SIDE = 416
 _NET_MEAN = np.array([103.53, 116.28, 123.675], np.float32)
 _NET_STD = np.array([57.375, 57.12, 58.395], np.float32)
 _NET_STRIDES = (8, 16, 32)
-"""Шаги трёх сеток NanoDet в точках: в каждой клетке сетки своя оценка и своя рамка."""
+"""Шаги трёх сеток NanoDet в точках: в каждой клетке сетки свои оценки классов и своя рамка."""
+_NET_CLASSES = 80
 _NET_PERSON = 0
 """Номер класса «человек»."""
 _NET_BINS = 8
@@ -63,7 +65,7 @@ class PersonDetector:
         _, faces = self._faces.detect(image)
         if faces is None:
             return 0.0
-        # строка: x, y, ширина, высота, пять точек лица, оценка
+        # Строка: x, y, ширина, высота, пять точек лица, оценка.
         large = faces[faces[:, 3] >= _FACE_HEIGHT * height]
         return float(large[:, 14].max(initial=0.0))
 
@@ -71,29 +73,38 @@ class PersonDetector:
         """Лучшая оценка крупной фигуры человека; 0, если крупных рамок нет."""
         height, width = image.shape[:2]
         scale = _NET_SIDE / max(height, width)
-        # кадр занимает верхний левый угол квадрата, остальное чёрное
+        # Кадр занимает верхний левый угол квадрата, остальное чёрное.
         used_height, used_width = round(height * scale), round(width * scale)
         square = np.zeros((_NET_SIDE, _NET_SIDE, 3), np.float32)
         square[:used_height, :used_width] = cv2.resize(image, (used_width, used_height))
         self._figures.setInput(cv2.dnn.blobFromImage((square - _NET_MEAN) / _NET_STD))
         outputs = self._figures.forward(self._figures.getUnconnectedOutLayersNames())
-        # порядок выходов зависит от версии OpenCV, поэтому таблицы различаются по размеру
+        # Порядок выходов зависит от версии OpenCV, поэтому таблицы различаются по размеру.
         tables = {output.shape[-2:]: output.reshape(output.shape[-2:]) for output in outputs}
 
         best = 0.0
         for stride in _NET_STRIDES:
-            cells = _NET_SIDE // stride
-            scores = tables[cells**2, 80][:, _NET_PERSON]
-            sides = tables[cells**2, 4 * _NET_BINS].reshape(-1, 4, _NET_BINS)
-            odds = np.exp(sides)
-            distances = odds @ np.arange(_NET_BINS) / odds.sum(axis=2) * stride
-            centers = np.repeat(np.arange(cells), cells) * stride + (stride - 1) / 2
-            # стороны рамки: левая, верхняя, правая, нижняя
-            top = (centers - distances[:, 1]).clip(0, used_height)
-            bottom = (centers + distances[:, 3]).clip(0, used_height)
-            large = bottom - top >= _FIGURE_HEIGHT * used_height
+            cells = (_NET_SIDE // stride) ** 2
+            scores = tables[cells, _NET_CLASSES][:, _NET_PERSON]
+            heights = _measure_heights(tables[cells, 4 * _NET_BINS], stride, used_height)
+            large = heights >= _FIGURE_HEIGHT * used_height
             best = max(best, float(scores[large].max(initial=0.0)))
         return best
+
+
+def _measure_heights(
+    boxes: NDArray[np.floating], stride: int, used_height: int
+) -> NDArray[np.floating]:
+    """Высоты рамок одной сетки NanoDet в точках, без частей за верхним и нижним краем кадра."""
+    side_cells = _NET_SIDE // stride
+    # Стороны рамки: левая, верхняя, правая, нижняя.
+    weights = np.exp(boxes.reshape(-1, 4, _NET_BINS))
+    distances = weights @ np.arange(_NET_BINS) / weights.sum(axis=2) * stride
+    centers = np.repeat(np.arange(side_cells), side_cells) * stride + (stride - 1) / 2
+    top = (centers - distances[:, 1]).clip(0, used_height)
+    bottom = (centers + distances[:, 3]).clip(0, used_height)
+    heights: NDArray[np.floating] = bottom - top
+    return heights
 
 
 def _find_model(m: Model, folder: Path) -> str:

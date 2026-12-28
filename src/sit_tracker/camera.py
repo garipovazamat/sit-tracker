@@ -21,7 +21,7 @@ _SETTLE_S = 1
 """Сколько камера настраивает яркость после включения."""
 _SHOTS = 4
 """Сколько кадров смотрит проверка."""
-_DARK = 12
+_MIN_BRIGHTNESS = 12
 """Средняя яркость кадров из 255, ниже которой человека не разглядеть."""
 
 
@@ -41,7 +41,7 @@ def list_cameras(sys_dir: Path = Path("/sys/class/video4linux")) -> list[Camera]
         node for node in sys_dir.glob("video[0-9]*") if (node / "index").read_text().strip() == "0"
     ]
     nodes.sort(key=lambda node: int(node.name.removeprefix("video")))
-    # драйвер обрезает длинное имя по байтам и может разрезать букву
+    # Драйвер обрезает длинное имя по байтам и может разрезать букву.
     return [
         Camera((node / "name").read_text("utf-8", errors="replace").strip(), f"/dev/{node.name}")
         for node in nodes
@@ -90,13 +90,13 @@ class CameraChecker:
         self._in_use = in_use
         self._cameras = cameras
         self._clock = clock
+        # Две проверки сразу делили бы камеру и модели OpenCV.
         self._checking = threading.Lock()
 
     def check(self, name: str | None, keep_frame: bool = False) -> CheckResult:
         """Проверяет камеру с именем name, а если такой нет или name None — первую.
 
-        Исключений не бросает: проверка, которая не удалась, — тоже ответ. Вызванная из другого
-        потока во время проверки, ждёт её конца.
+        Не бросает исключений и ждёт конца проверки, начатой в другом потоке.
         """
         with self._checking:
             started = self._clock()
@@ -119,12 +119,12 @@ class CameraChecker:
             return Check.BUSY, None, None
         shots = self._shoot(device)
         if shots is None:
-            # камеру могли занять уже после первого вопроса
+            # Камеру могли занять уже после первого вопроса.
             if self._in_use(device):
                 return Check.BUSY, None, None
             log.warning("Камера %s не даёт кадров", device)
             return Check.UNAVAILABLE, None, None
-        if np.mean(shots) < _DARK:
+        if np.mean(shots) < _MIN_BRIGHTNESS:
             log.warning("Кадры камеры %s слишком тёмные", device)
             return Check.UNAVAILABLE, None, shots[-1]
         best = 0.0

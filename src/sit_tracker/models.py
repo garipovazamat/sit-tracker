@@ -26,21 +26,21 @@ class Model:
     sha256: str
 
 
-def _from_zoo(path: str, sha256: str) -> Model:
+def _build_zoo_model(path: str, sha256: str) -> Model:
     """Модель OpenCV Zoo по пути в его папке models; имя файла — последняя часть пути."""
     return Model(file=path.rsplit("/", 1)[-1], url=_ZOO + path, sha256=sha256)
 
 
-FACE = _from_zoo(
+FACE = _build_zoo_model(
     "face_detection_yunet/face_detection_yunet_2023mar.onnx",
     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
 )
 """Поиск лица YuNet."""
-PERSON = _from_zoo(
+PERSON = _build_zoo_model(
     "object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
     "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186",
 )
-"""Поиск предметов NanoDet; класс 0 — человек."""
+"""Поиск предметов NanoDet, среди них человек."""
 
 
 class ModelError(Exception):
