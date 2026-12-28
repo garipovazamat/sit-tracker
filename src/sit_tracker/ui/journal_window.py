@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from sit_tracker.export import KIND_NAMES
-from sit_tracker.journal import CurrentPeriod, DayRecords, FinishedPeriod
+from sit_tracker.journal import CurrentPeriod, DayRecords, FinishedPeriod, Period
 from sit_tracker.ui.texts import (
     APP_NAME,
     REASON_NAMES,
@@ -64,12 +64,16 @@ class JournalWindow(QDialog):
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.hide()
         self._table = _PeriodTable()
-        self._back = self._create_button("Назад", self._open_previous_day)
         self._forward = self._create_button("Вперёд", self._open_next_day)
         self._to_today = self._create_button("Сегодня", self._open_today)
+        self._arrange()
+        self.resize(760, 480)
+        self.refresh()
 
+    def _arrange(self) -> None:
+        """Раскладывает окно: листание дней, под ним итог дня, ниже записи."""
         days = QHBoxLayout()
-        days.addWidget(self._back)
+        days.addWidget(self._create_button("Назад", self._open_previous_day))
         days.addWidget(self._title, stretch=1)
         days.addWidget(self._forward)
         days.addWidget(self._to_today)
@@ -83,8 +87,6 @@ class JournalWindow(QDialog):
         layout.addWidget(self._unreadable)
         layout.addWidget(self._empty, stretch=1)
         layout.addWidget(self._table, stretch=1)
-        self.resize(760, 480)
-        self.refresh()
 
     def _create_button(self, text: str, open_day: Callable[[], None]) -> QPushButton:
         button = QPushButton(text)
@@ -137,7 +139,7 @@ class JournalWindow(QDialog):
             {period.started_at: self._describe(period) for period in reversed(records.periods)}
         )
 
-    def _describe(self, period: FinishedPeriod | CurrentPeriod) -> list[str]:
+    def _describe(self, period: Period) -> list[str]:
         """Строка таблицы для периода."""
         match period:
             case FinishedPeriod():
@@ -189,14 +191,8 @@ class _PeriodTable(QTableWidget):
         top = self.verticalScrollBar().value()
         # Кто смотрит на самый верх, ждёт там новую строку.
         top_key = self._keys[top] if top > 0 else None
-        for row in reversed(range(len(self._keys))):
-            if self._keys[row] not in rows:
-                self.removeRow(row)
-                del self._keys[row]
-        for row, (key, texts) in enumerate(rows.items()):
-            if row == len(self._keys) or self._keys[row] != key:
-                self.insertRow(row)
-                self._keys.insert(row, key)
+        self._change_keys(list(rows))
+        for row, texts in enumerate(rows.values()):
             for column, text in enumerate(texts):
                 item = self.item(row, column)
                 if item is None or item.text() != text:
@@ -205,6 +201,17 @@ class _PeriodTable(QTableWidget):
         self._update_scroll_bar()
         if top_key in self._keys:
             self.verticalScrollBar().setValue(self._keys.index(top_key))
+
+    def _change_keys(self, keys: list[float]) -> None:
+        """Убирает лишние строки и вставляет недостающие, не трогая остальных."""
+        for row in reversed(range(len(self._keys))):
+            if self._keys[row] not in keys:
+                self.removeRow(row)
+                del self._keys[row]
+        for row, key in enumerate(keys):
+            if row == len(self._keys) or self._keys[row] != key:
+                self.insertRow(row)
+                self._keys.insert(row, key)
 
     def _update_scroll_bar(self) -> None:
         # Сама Qt сделает это позже, а до тех пор полоса прокрутки помнит прежнее число строк.

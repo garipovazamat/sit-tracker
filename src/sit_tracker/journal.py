@@ -39,8 +39,25 @@ class SchemaTooNewError(Exception):
     """Базу создала более новая версия программы."""
 
 
+class _Period:
+    """Общее для законченного и текущего периодов."""
+
+    kind: State
+    limit_s: float
+
+    @property
+    def duration_s(self) -> float:
+        """Сколько секунд длится период."""
+        raise NotImplementedError
+
+    @property
+    def excess_s(self) -> float | None:
+        """На сколько секунд сидение превысило порог; None — это не сидение."""
+        return max(0.0, self.duration_s - self.limit_s) if self.kind is State.SITTING else None
+
+
 @dataclass(frozen=True)
-class FinishedPeriod:
+class FinishedPeriod(_Period):
     """Закрытый период; моменты в секундах Unix."""
 
     kind: State
@@ -54,14 +71,9 @@ class FinishedPeriod:
     def duration_s(self) -> float:
         return self.ended_at - self.started_at
 
-    @property
-    def excess_s(self) -> float | None:
-        """На сколько секунд сидение превысило порог; None — это не сидение."""
-        return _count_excess(self.kind, self.duration_s, self.limit_s)
-
 
 @dataclass(frozen=True)
-class CurrentPeriod:
+class CurrentPeriod(_Period):
     """Период, который ещё идёт; моменты в секундах Unix."""
 
     kind: State
@@ -75,10 +87,8 @@ class CurrentPeriod:
     def duration_s(self) -> float:
         return self.now - self.started_at
 
-    @property
-    def excess_s(self) -> float | None:
-        """На сколько секунд сидение превысило порог; None — это не сидение."""
-        return _count_excess(self.kind, self.duration_s, self.limit_s)
+
+type Period = FinishedPeriod | CurrentPeriod
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,7 @@ class DayTotals(NamedTuple):
 class DayRecords:
     """Записи журнала, относящиеся к одному местному дню."""
 
-    periods: list[FinishedPeriod | CurrentPeriod]
+    periods: list[Period]
     """Периоды, хотя бы частью попавшие в этот день, целиком и по порядку."""
     totals: DayTotals
     wellbeing: WellbeingAnswer | None
@@ -315,10 +325,6 @@ def _open_database(path: Path) -> sqlite3.Connection:
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(_CREATE_SCHEMA)
     return db
-
-
-def _count_excess(kind: State, duration_s: float, limit_s: float) -> float | None:
-    return max(0.0, duration_s - limit_s) if kind is State.SITTING else None
 
 
 def _day_bounds(day: date, tz: tzinfo, now: float) -> dict[str, float | str]:
