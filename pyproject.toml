@@ -3,7 +3,10 @@ name = "sit-tracker"
 version = "0.1.0"
 description = "Учёт сидения за компьютером: предупреждает о долгом сидении и ведёт журнал"
 requires-python = "==3.12.*"
-dependencies = []
+dependencies = [
+    "numpy==2.5.5",
+    "opencv-python-headless==5.1.0.95",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12"]
