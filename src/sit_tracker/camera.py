@@ -1,6 +1,7 @@
 """Камеры компьютера и проверка камерой, есть ли человек перед компьютером."""
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -89,19 +90,22 @@ class CameraChecker:
         self._in_use = in_use
         self._cameras = cameras
         self._clock = clock
+        self._checking = threading.Lock()
 
     def check(self, name: str | None, keep_frame: bool = False) -> CheckResult:
         """Проверяет камеру с именем name, а если такой нет или name None — первую.
 
-        Исключений не бросает: проверка, которая не удалась, — тоже ответ.
+        Исключений не бросает: проверка, которая не удалась, — тоже ответ. Вызванная из другого
+        потока во время проверки, ждёт её конца.
         """
-        started = self._clock()
-        try:
-            check, confidence, frame = self._look(name)
-        except Exception:
-            log.exception("Проверка камерой прервана ошибкой")
-            check, confidence, frame = Check.UNAVAILABLE, None, None
-        seconds = self._clock() - started
+        with self._checking:
+            started = self._clock()
+            try:
+                check, confidence, frame = self._look(name)
+            except Exception:
+                log.exception("Проверка камерой прервана ошибкой")
+                check, confidence, frame = Check.UNAVAILABLE, None, None
+            seconds = self._clock() - started
         return CheckResult(check, confidence, seconds, frame if keep_frame else None)
 
     def _look(self, name: str | None) -> tuple[Check, float | None, MatLike | None]:

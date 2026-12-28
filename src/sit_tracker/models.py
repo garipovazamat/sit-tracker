@@ -52,18 +52,18 @@ def fetch(
 ) -> Path:
     """Скачивает модель в folder, создавая папку, и возвращает путь к файлу.
 
-    Если скачать не удалось или сумма не сошлась — ModelError, и в папке ничего не остаётся.
+    Если не удалось, ModelError; недокачанный или подменённый файл в папку не попадает.
     """
+    path = folder / m.file
     try:
         with opener(m.url, timeout=_TIMEOUT_S) as response:
             content = response.read()
+        if not _is_intact(content, m):
+            raise ModelError(f"Контрольная сумма скачанной модели {m.file} не сошлась")
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
     except (OSError, http.client.HTTPException) as error:
-        raise ModelError(f"Модель {m.file} не скачалась: {error}") from error
-    if not _is_intact(content, m):
-        raise ModelError(f"Контрольная сумма скачанной модели {m.file} не сошлась")
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / m.file
-    path.write_bytes(content)
+        raise ModelError(f"Модель {m.file} не скачалась в {folder}: {error}") from error
     return path
 
 

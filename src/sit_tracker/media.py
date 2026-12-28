@@ -28,8 +28,15 @@ def device_in_use(device: str, proc: Path = Path("/proc")) -> bool:
 
 def _has_open(process: Path, device: str) -> bool:
     try:
-        return any(opened.readlink() == Path(device) for opened in (process / "fd").iterdir())
+        return any(_points_to(opened, device) for opened in (process / "fd").iterdir())
     except OSError:  # процесс чужого пользователя или уже закончился
+        return False
+
+
+def _points_to(link: Path, target: str) -> bool:
+    try:
+        return link.readlink() == Path(target)
+    except OSError:  # файл закрыли, пока перебирали остальные
         return False
 
 
