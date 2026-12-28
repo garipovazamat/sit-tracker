@@ -206,6 +206,20 @@ def test_window_closes_and_reminder_is_marked_stood_when_user_leaves(
     assert read_periods(db_path) == [("sitting", 0, 1800, "left"), ("away", 1800, None, None)]
 
 
+def test_open_window_does_not_make_camera_checks_more_frequent(journal: Journal) -> None:
+    # arrange: окно открылось в 1800 и остаётся открытым; без него предупреждения повторялись бы
+    # каждую минуту, начиная с 1860
+    desk = Desk(journal, Settings(limit_min=30, repeat_min=1, camera_every_min=5, mode=Mode.HARD))
+    desk.type_until(1800)
+
+    # act
+    desk.be_still_until(2420, camera=PERSON)
+
+    # assert: первая проверка через 20 с без ввода, следующие каждые 5 минут, как в настройках
+    assert desk.view.shown == [Window(30, fullscreen=True)]
+    assert desk.checks_requested == [1820, 2120, 2420]
+
+
 def test_snoozed_reminder_stays_snoozed_when_user_leaves(journal: Journal, db_path: Path) -> None:
     # arrange
     desk = Desk(
@@ -561,6 +575,28 @@ def test_checks_for_reminders_do_not_bring_regular_checks_closer(journal: Journa
     assert desk.checks_requested == [1800, 2100, 2340]
 
 
+def test_single_camera_failure_before_reminder_does_not_end_sitting_of_reading_user(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange: человек читает с 1770, и перед предупреждением камера один раз отказала. Обычные
+    # проверки начались бы только через 30 минут без ввода, а после отказа камеры человек без
+    # подтверждений считается ушедшим уже через 15 минут, в 2670
+    desk = Desk(
+        journal,
+        Settings(
+            limit_min=30, repeat_min=30, camera_after_min=30, camera_every_min=1, mode=Mode.SOFT
+        ),
+    )
+    desk.type_until(1770)
+    desk.be_still_until(1800, camera=UNAVAILABLE)
+
+    # act
+    desk.be_still_until(2670, camera=PERSON)
+
+    # assert
+    assert read_periods(db_path) == [("sitting", 0, None, None)]
+
+
 @pytest.mark.parametrize(
     ("mode", "asked_about_call"),
     [
@@ -714,6 +750,28 @@ def test_unavailable_camera_answered_at_once_is_fault_and_does_not_block_next_ch
     # assert
     assert desk.checks_requested == [120, 180, 240]
     assert desk.view.status.fault is True
+
+
+def test_camera_failure_before_last_input_does_not_end_sitting(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange: через 30 минут без ввода, в 2400, камера отказала, и человек сочтён ушедшим: после
+    # отказа камеры на это хватает 15 минут без подтверждений; в 2410 он вернулся
+    desk = Desk(journal, Settings(limit_min=240, camera_after_min=30))
+    desk.type_until(600)
+    desk.be_still_until(2405, camera=UNAVAILABLE)
+    desk.type_until(2410)
+
+    # act: читает те же 15 минут, новой проверки камерой за это время не было
+    desk.be_still_until(2410 + 15 * 60, camera=PERSON)
+
+    # assert
+    assert desk.checks_requested == [2400]
+    assert read_periods(db_path) == [
+        ("sitting", 0, 600, "camera_fault"),
+        ("away", 600, 2410, "returned"),
+        ("sitting", 2410, None, None),
+    ]
 
 
 def test_sleep_during_camera_check_is_not_sitting(journal: Journal, db_path: Path) -> None:
