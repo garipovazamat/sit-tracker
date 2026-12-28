@@ -14,8 +14,9 @@ _INPUT_TOLERANCE_S = 1
 """
 _SLEEP_GAP_S = 60
 """Разрыв между опросами, после которого считается, что компьютер спал."""
-_WINDOW_CHECK_S = 20
-"""Через сколько секунд без ввода проверять камерой при открытом окне предупреждения."""
+_REMINDER_TRUST_S = 20
+"""Сколько секунд верить, что человек на месте, когда он ничем себя не выдаёт, а предупреждение
+наступило или его окно открыто; потом нужна проверка камерой."""
 _FRESH_INPUT_S = 5
 """Сколько секунд после ввода человек наверняка смотрит на экран: это время между опросами."""
 _CONFIRM_REPEATS = 3
@@ -150,25 +151,30 @@ class PresenceTracker:
         return transitions
 
     def wants_camera(self, now: float) -> bool:
-        """Пора ли проверить камерой.
+        """Пора ли проверить камерой по расписанию.
 
         Сидя: первая проверка после camera_after_min без ввода (при открытом окне
         предупреждения — через 20 с), следующие раз в camera_every_min; после ответа «никого»
         ещё три с шагом confirm_min / 3. Отсутствуя: раз в camera_every_min в течение
         10 минут после решения об уходе.
         """
-        every = self.settings.camera_every_min * 60
         if self.state is State.SITTING:
-            if self._last_check is None:
-                first = _WINDOW_CHECK_S if self.window_open else self.settings.camera_after_min * 60
-                return now >= max(self._last_input, self.state_since) + first
-            if self._empties:
-                return now >= self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
-            return now >= self._last_check + every
+            return now >= self._next_check_at()
         if self.state is State.AWAY:
             since = self._changed_at if self._last_check is None else self._last_check
-            return since + every <= now <= self._search_until
+            return since + self.settings.camera_every_min * 60 <= now <= self._search_until
         return False
+
+    def needs_check_before_reminder(self, now: float) -> bool:
+        """Нужна ли проверка камерой, прежде чем показать наступившее предупреждение.
+
+        Нужна, если 20 секунд не было ни ввода, ни ответа камеры; ответ «проверить нельзя» тоже
+        считается: повторять такую проверку сразу незачем.
+        """
+        if self.state is not State.SITTING or self.confirming or self.window_open:
+            return False
+        known_at = self.last_confirmed if self._last_check is None else self._last_check
+        return now - known_at > _REMINDER_TRUST_S
 
     def camera_result(self, now: float, check: Check, requested_at: float) -> list[Transition]:
         """Учитывает ответ проверки камерой, начатой в requested_at.
@@ -234,9 +240,24 @@ class PresenceTracker:
         recent = now - self._last_input < self.settings.camera_after_min * 60
         return self._change(now, Reason.RESUME, State.SITTING if recent else State.AWAY, now)
 
+    def _next_check_at(self) -> float:
+        """Срок следующей проверки по расписанию, пока человек сидит."""
+        delay = _REMINDER_TRUST_S if self.window_open else self.settings.camera_after_min * 60
+        first = max(self._last_input, self.state_since) + delay
+        if self._last_check is None:
+            return first
+        if self._empties:
+            return self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
+        following = self._last_check + self.settings.camera_every_min * 60
+        # Удачная проверка перед предупреждением не приближает обычные. После неудачной ждать их
+        # нельзя: без подтверждений человек скоро будет считаться ушедшим.
+        return following if self.fault else max(first, following)
+
     def _apply_limits(self, now: float) -> list[Transition]:
         """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""
-        if self.fault and now - self.last_confirmed >= _FAULT_GRACE_S:
+        # После нового ввода камеру ещё не спрашивали: прежний отказ об отсутствии не говорит.
+        failed_since_input = self.fault and self._last_check is not None
+        if failed_since_input and now - self.last_confirmed >= _FAULT_GRACE_S:
             return [self._change(self.last_confirmed, Reason.CAMERA_FAULT, State.AWAY, now)]
         quiet_since = max(self._last_input, self.state_since)
         if now - quiet_since >= self.settings.no_input_limit_min * 60:
