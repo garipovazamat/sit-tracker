@@ -42,6 +42,7 @@ def launch_and_leave(application: QApplication) -> tuple[int, str]:
     def read_and_leave() -> None:
         for window in application.topLevelWidgets():
             shown.extend(label_texts(window))
+        application.closeAllWindows()
         application.quit()
 
     QTimer.singleShot(0, read_and_leave)

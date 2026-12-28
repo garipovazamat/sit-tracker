@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget
 
 from common import MOSCOW, moscow, read
@@ -450,14 +451,14 @@ def test_open_settings_window_is_raised_instead_of_opening_second_one(open_desk:
     other_window = QWidget()
     other_window.show()
     other_window.activateWindow()
-    active_before = QApplication.activeWindow()
+    covered = QTest.qWaitForWindowActive(other_window)
 
     # act
     desk.choose("Настройки…")
 
     # assert
-    assert active_before is other_window
-    assert QApplication.activeWindow() is window
+    assert covered
+    assert QTest.qWaitForWindowActive(window)
     assert count_windows(SettingsWindow) == 1
 
 
