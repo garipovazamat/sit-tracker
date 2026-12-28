@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -298,9 +299,10 @@ def test_empty_answer_is_ignored_when_user_typed_during_check(
     desk.last_input = 783
     desk.now = 784
     desk.answer(EMPTY)
-    desk.be_still_without_camera_answer_until(789)
+    desk.be_still_without_camera_answer_until(899)
 
-    # assert
+    # assert: засчитанный ответ «никого» вызвал бы новую проверку через 20 с, а без него она
+    # будет через 2 минуты после ввода, в 903
     assert desk.checks_started == [720, 740, 760, 780]
     assert desk.view.status.state is SITTING
     assert read(db_path, "SELECT kind, started_at, ended_at FROM periods") == [("sitting", 0, None)]
@@ -397,6 +399,23 @@ def test_sleep_during_camera_check_is_not_sitting(journal: Journal, db_path: Pat
     assert read(
         db_path, "SELECT kind, started_at, ended_at, end_reason FROM periods ORDER BY id"
     ) == [("sitting", 0, 600, "sleep"), ("away", 600, None, None)]
+
+
+def test_check_interrupted_by_sleep_is_not_hung(journal: Journal, db_path: Path) -> None:
+    # arrange: проверка начата в 720, и компьютер сразу уснул на час
+    desk = Desk(journal, Settings(camera_after_min=2))
+    desk.type_until(600)
+    desk.be_still_without_camera_answer_until(720)
+
+    # act: первый опрос после сна приходит раньше ответа проверки
+    desk.now = 720 + 3600
+    desk.be_still_without_camera_answer_until(720 + 3605)
+    fault_before_answer = desk.view.status.fault
+    desk.answer(PERSON)
+
+    # assert
+    assert fault_before_answer is False
+    assert read(db_path, "SELECT at, result FROM camera_checks") == [(720, "person")]
 
 
 @pytest.mark.parametrize(
@@ -768,6 +787,47 @@ def test_reaction_to_reminder_shown_during_journal_failure_is_not_lost(
     assert read(db_path, "SELECT at, sat_s, level, reaction FROM reminders") == [
         (1800, 1800, "fullscreen", "stood")
     ]
+
+
+def test_long_journal_failure_does_not_pile_up_moments_of_work(
+    journal: Journal, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange
+    alive = Mock(wraps=journal.alive)
+    monkeypatch.setattr(journal, "alive", alive)
+    desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
+    desk.type_until(600)
+
+    # act: сбой длится почти час, потом первый опрос после него
+    with periods_table_hidden(db_path):
+        desk.be_still_until(4000, camera=EMPTY)
+    alive.reset_mock()
+    desk.be_still_until(4005, camera=EMPTY)
+
+    # assert: дописан момент, на котором запись сорвалась, и сразу текущий
+    assert alive.call_args_list == [call(600), call(4005)]
+
+
+def test_day_total_stops_while_other_program_locks_journal_and_is_right_after_it(
+    journal: Journal, db_path: Path
+) -> None:
+    # arrange: в 780 подтвердится, что человек ушёл в 600
+    desk = Desk(journal, Settings(camera_after_min=2, confirm_min=1))
+    desk.type_until(600)
+    desk.be_still_until(775, camera=EMPTY)
+
+    # act: уход не записан, и по журналу человек всё ещё сидит
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        desk.be_still_until(785, camera=EMPTY)
+        locked = desk.view.status
+        other.execute("ROLLBACK")
+    desk.be_still_until(790, camera=EMPTY)
+    unlocked = desk.view.status
+
+    # assert: 775 — итог последнего опроса до блокировки
+    assert (locked.state, locked.today_s, locked.fault) == (AWAY, 775, True)
+    assert (unlocked.state, unlocked.today_s, unlocked.fault) == (AWAY, 600, False)
 
 
 def test_quit_writes_everything_missed_during_journal_failure(
