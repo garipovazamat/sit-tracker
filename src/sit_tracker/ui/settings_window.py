@@ -56,7 +56,6 @@ class SettingsWindow(QDialog):
     def __init__(self, settings: Settings, cameras: list[Camera]) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME}: настройки")
-        self.setLocale(QLocale(QLocale.Language.Russian))
         self._settings = settings
         self._form = QFormLayout()
         self._durations = {name: _MinutesBox(*RANGES[name]) for name in _DURATION_LABELS}
@@ -155,6 +154,8 @@ class _MinutesBox(QDoubleSpinBox):
 
     def __init__(self, low: float, high: float) -> None:
         super().__init__()
+        # Запятую понимает только русская локаль, а системная может быть другой.
+        self.setLocale(QLocale(QLocale.Language.Russian))
         self.setRange(low, high)
         self.setSuffix(" мин")
         self.setSingleStep(min(low, 1))

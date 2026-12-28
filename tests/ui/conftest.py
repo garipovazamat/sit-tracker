@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 
 import pytest
+from PySide6.QtCore import QLocale
 from PySide6.QtWidgets import QApplication
 
 SCREENS = """
@@ -18,6 +19,8 @@ SCREENS = """
 @pytest.fixture(scope="session")
 def application(tmp_path_factory: pytest.TempPathFactory) -> QApplication:
     """Единственное на процесс приложение с двумя мониторами: left и right."""
+    # Интерфейс русский и там, где язык системы другой.
+    QLocale.setDefault(QLocale(QLocale.Language.English))
     screens = tmp_path_factory.mktemp("qt") / "screens.json"
     screens.write_text(SCREENS, encoding="utf-8")
     return QApplication(["tests", "-platform", f"offscreen:configfile={screens}"])
