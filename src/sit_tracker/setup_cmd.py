@@ -50,6 +50,7 @@ def prepare_computer() -> int:
         shortcut = _create_shortcut()
     except (ModelError, OSError) as error:
         print(f"Не получилось: {error}")
+        print("Повторите команду: модели, которые уже скачаны целиком, заново не скачиваются.")
         return 1
     print(f"Готово: в меню приложений появилась программа «{APP_NAME}» ({shortcut}).")
     return 0

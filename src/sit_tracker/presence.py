@@ -166,8 +166,10 @@ class PresenceTracker:
                 return now >= first
             if self._empties:
                 return now >= self._last_check + self.settings.confirm_min * 60 / _CONFIRM_REPEATS
-            # Проверка перед предупреждением могла пройти раньше first: она не приближает обычные.
-            return now >= max(first, self._last_check + every)
+            following = self._last_check + every
+            # Удачная проверка перед предупреждением не приближает обычные. После неудачной ждать
+            # их нельзя: без подтверждений человек скоро будет считаться ушедшим.
+            return now >= (following if self.fault else max(first, following))
         if self.state is State.AWAY:
             since = self._changed_at if self._last_check is None else self._last_check
             return since + every <= now <= self._search_until
@@ -250,7 +252,9 @@ class PresenceTracker:
 
     def _apply_limits(self, now: float) -> list[Transition]:
         """Переводит в отсутствие по сроку неисправной камеры или по пределу без ввода."""
-        if self.fault and now - self.last_confirmed >= _FAULT_GRACE_S:
+        # После нового ввода камеру ещё не спрашивали: прежний отказ об отсутствии не говорит.
+        failed_since_input = self.fault and self._last_check is not None
+        if failed_since_input and now - self.last_confirmed >= _FAULT_GRACE_S:
             return [self._change(self.last_confirmed, Reason.CAMERA_FAULT, State.AWAY, now)]
         quiet_since = max(self._last_input, self.state_since)
         if now - quiet_since >= self.settings.no_input_limit_min * 60:
