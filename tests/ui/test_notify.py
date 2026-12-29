@@ -14,9 +14,13 @@ from PySide6.QtCore import QCoreApplication, QDeadlineTimer, qInstallMessageHand
 from PySide6.QtTest import QTest
 from shiboken6 import delete
 
+from common import linux_only
 from sit_tracker.ui.notify import Notifier
 
-pytestmark = pytest.mark.usefixtures("qapp")
+pytestmark = [
+    pytest.mark.usefixtures("qapp"),
+    linux_only(reason="notify-send есть только в Linux"),
+]
 
 STDBUF = shutil.which("stdbuf")
 """Настоящая программа: через неё Notifier получает номер уведомления, пока notify-send ждёт."""

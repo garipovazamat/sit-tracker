@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from common import read
+from common import linux_only, read
 from sit_tracker.settings import Settings, config_dir, data_dir, save
 from sit_tracker.setup_cmd import models_dir
+
+pytestmark = linux_only(reason="сигналы, notify-send и /proc есть только в Linux")
 
 SIT_TRACKER = Path(sys.executable).with_name("sit-tracker")
 """Команда, которую ставит uv sync."""

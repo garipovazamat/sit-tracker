@@ -1,19 +1,26 @@
-"""Общее для тестов: имена состояний, московское время, чтение и сбой журнала, обрыв связи."""
+"""Общее для тестов: отметки систем, московское время, чтение и сбой журнала, обрыв связи."""
 
 import io
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from sit_tracker.presence import State
 
 SITTING, AWAY, PAUSED = State.SITTING, State.AWAY, State.PAUSED
 MOSCOW = ZoneInfo("Europe/Moscow")
+
+linux_only = partial(pytest.mark.skipif, sys.platform == "win32")
+windows_only = partial(pytest.mark.skipif, sys.platform != "win32")
 
 
 def moscow(day: int, hour: int, minute: int = 0) -> float:

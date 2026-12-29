@@ -11,7 +11,10 @@ from unittest.mock import ANY, Mock, call
 
 import pytest
 
+from common import linux_only
 from sit_tracker.media import device_in_use, mic_in_use
+
+pytestmark = linux_only(reason="/proc и pw-dump есть только в Linux")
 
 
 class SortedPath(Path):

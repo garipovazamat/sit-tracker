@@ -1,9 +1,11 @@
 """Настройки: чтение, запись, испорченный файл, текст изменений и папки программы."""
 
+import sys
 from pathlib import Path
 
 import pytest
 
+from common import linux_only
 from sit_tracker.settings import Mode, Settings, changed, config_dir, data_dir, load, save
 
 
@@ -145,6 +147,7 @@ def test_changed_without_old_settings_lists_every_field_as_text() -> None:
     }
 
 
+@linux_only(reason="переменные XDG есть только в Linux")
 def test_program_dirs_follow_xdg_variables_and_are_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -158,3 +161,20 @@ def test_program_dirs_follow_xdg_variables_and_are_created(
     # assert
     assert dirs == [tmp_path / "data" / "sit-tracker", tmp_path / "config" / "sit-tracker"]
     assert [dirs[0].is_dir(), dirs[1].is_dir()] == [True, True]
+
+
+def test_windows_program_dirs_are_in_local_app_data_and_are_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: переменные XDG в Windows ничего не значат, хотя другие программы их задают
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    # act
+    dirs = [data_dir(), config_dir()]
+
+    # assert
+    assert dirs == [tmp_path / "Local" / "sit-tracker", tmp_path / "Local" / "sit-tracker"]
+    assert dirs[0].is_dir()

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from common import BrokenResponse
+from common import BrokenResponse, linux_only
 from sit_tracker import setup_cmd
 from sit_tracker.__main__ import main
 from sit_tracker.models import Model
@@ -61,6 +61,7 @@ def shortcut() -> Path:
     return data_dir().parent / "applications" / "sit-tracker.desktop"
 
 
+@linux_only(reason="libxcb-cursor нужна Qt только в Linux")
 def test_without_library_nothing_is_downloaded_and_command_that_installs_it_is_printed(
     load_library: Mock, server: Mock, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -126,6 +127,7 @@ def test_setup_downloads_only_model_that_is_missing_or_damaged(
     assert installed_models() == {"face.onnx": b"face weights", "person.onnx": b"person weights"}
 
 
+@linux_only(reason="в Windows ярлык делает установщик")
 @pytest.mark.usefixtures("load_library", "server")
 def test_shortcut_starts_program_from_folder_where_setup_was_run_last(
     monkeypatch: pytest.MonkeyPatch,
@@ -146,6 +148,7 @@ def test_shortcut_starts_program_from_folder_where_setup_was_run_last(
     assert "/home/user/old" not in text
 
 
+@linux_only(reason="в Windows ярлык делает установщик")
 @pytest.mark.usefixtures("load_library", "server")
 def test_special_characters_of_path_are_escaped_in_shortcut(
     monkeypatch: pytest.MonkeyPatch,
@@ -180,3 +183,20 @@ def test_interrupted_download_is_reported_and_leaves_only_whole_models(
     assert code == 1
     assert "Модель person.onnx не скачалась" in capsys.readouterr().out
     assert installed_models() == {"face.onnx": b"face weights"}
+
+
+@pytest.mark.usefixtures("server")
+def test_setup_in_windows_only_downloads_models(
+    load_library: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: libxcb-cursor в Windows нет и не нужна
+    monkeypatch.setattr(sys, "platform", "win32")
+    load_library.side_effect = OSError("libxcb-cursor.so.0")
+
+    # act
+    code = main(["setup"])
+
+    # assert
+    assert code == 0
+    assert installed_models() == {"face.onnx": b"face weights", "person.onnx": b"person weights"}
+    assert list(tmp_path.rglob("*.desktop")) == []

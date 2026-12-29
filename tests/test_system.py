@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from PySide6.QtDBus import QDBusConnection
 
+from common import linux_only
 from sit_tracker.system import Clock, idle_seconds
 
 
@@ -21,6 +22,7 @@ def test_clock_follows_time_since_boot_when_system_clock_is_changed() -> None:
     assert now == 1_000_012.5
 
 
+@linux_only(reason="время без ввода по D-Bus сообщает только GNOME")
 def test_idle_time_is_unknown_without_session_bus() -> None:
     # arrange: несуществующий адрес шины задан в conftest, Qt читает его один раз на процесс
     bus_connected = QDBusConnection.sessionBus().isConnected()

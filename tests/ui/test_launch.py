@@ -5,7 +5,6 @@
 
 import logging
 import os
-import resource
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -17,6 +16,7 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
+from common import linux_only
 from sit_tracker.__main__ import find_time_zone, launch, start_log
 from sit_tracker.journal import Journal
 from sit_tracker.settings import data_dir
@@ -50,6 +50,8 @@ def fail_to_launch(application: QApplication) -> tuple[int, str]:
 @contextmanager
 def full_disk() -> Iterator[None]:
     """Диск, на котором нет места: создать файл можно, а записать в него нельзя ни байта."""
+    import resource  # в Windows его нет
+
     soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard))
     try:
@@ -106,6 +108,7 @@ def test_journal_busy_in_other_program_is_not_called_damaged(qapp: QApplication)
     assert "испорчен" not in message
 
 
+@linux_only(reason="RLIMIT_FSIZE есть только в Linux")
 def test_program_does_not_start_when_lock_file_cannot_be_written(qapp: QApplication) -> None:
     # act
     with full_disk():
@@ -118,6 +121,7 @@ def test_program_does_not_start_when_lock_file_cannot_be_written(qapp: QApplicat
     assert not (data_dir() / "journal.db").exists()
 
 
+@linux_only(reason="XDG_RUNTIME_DIR есть только в Linux")
 def test_program_does_not_start_when_there_is_no_folder_for_lock_file(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -158,6 +162,7 @@ def test_error_in_qt_handler_is_logged_and_next_events_are_handled(
     assert handled == ["следующее событие"]
 
 
+@linux_only(reason="пояс системы из переменной TZ берётся только в Linux")
 def test_time_zone_is_the_one_named_in_system_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # arrange: пояс системы на время теста задаёт переменная TZ
     monkeypatch.setenv("TZ", "America/New_York")
@@ -169,6 +174,7 @@ def test_time_zone_is_the_one_named_in_system_settings(monkeypatch: pytest.Monke
     assert found == ZoneInfo("America/New_York")
 
 
+@linux_only(reason="пояс системы из переменной TZ берётся только в Linux")
 def test_time_zone_is_utc_when_system_one_has_no_known_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

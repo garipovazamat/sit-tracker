@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from cv2.typing import MatLike
 
+from common import linux_only
 from sit_tracker.camera import Camera, CameraChecker, CheckResult, list_cameras
 from sit_tracker.presence import Check
 
@@ -176,6 +177,7 @@ def test_camera_held_by_another_program_is_busy_and_is_not_opened() -> None:
     assert open_capture.mock_calls == []
 
 
+@linux_only(reason="камеру открывает Video4Linux")
 def test_camera_taken_by_another_program_just_before_opening_is_busy(tmp_path: Path) -> None:
     # arrange: open_capture не передан, поэтому камеру открывает настоящий OpenCV; узла камеры
     # не существует, и открыть его он не может
@@ -446,6 +448,7 @@ def test_first_camera_is_checked_when_there_is_no_chosen_one(name: str | None) -
     assert open_capture.mock_calls == [call("/dev/video0")]
 
 
+@linux_only(reason="/sys/class/video4linux есть только в Linux")
 def test_only_nodes_that_give_frames_are_listed_in_numeric_order(tmp_path: Path) -> None:
     # arrange: tmp_path изображает /sys/class/video4linux. Узел — устройство /dev/videoN;
     # у каждого там своя папка videoN с файлами name (имя камеры) и index (номер узла у камеры).
@@ -467,6 +470,7 @@ def test_only_nodes_that_give_frames_are_listed_in_numeric_order(tmp_path: Path)
     assert cameras == [Camera("Front", "/dev/video2"), Camera("Side", "/dev/video10")]
 
 
+@linux_only(reason="/sys/class/video4linux есть только в Linux")
 def test_camera_name_cut_in_the_middle_of_a_letter_does_not_break_the_list(tmp_path: Path) -> None:
     # arrange: драйвер обрезает длинное имя по байтам, а буква «а» занимает два байта
     (tmp_path / "video0").mkdir()
@@ -480,6 +484,7 @@ def test_camera_name_cut_in_the_middle_of_a_letter_does_not_break_the_list(tmp_p
     assert cameras == [Camera("Камер\ufffd", "/dev/video0")]
 
 
+@linux_only(reason="/sys/class/video4linux есть только в Linux")
 def test_computer_that_never_had_a_camera_has_empty_list(tmp_path: Path) -> None:
     # arrange: без видеодрайвера ядро не создаёт папку video4linux
     sys_dir = tmp_path / "video4linux"
