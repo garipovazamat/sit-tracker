@@ -1,10 +1,11 @@
-# По метке версии (v0.1.0) проверяет программу, собирает .deb и выкладывает его в Releases.
+# По метке версии (v0.1.0) проверяет программу, собирает пакеты для Ubuntu и Windows и, когда
+# готовы оба, выкладывает их в Releases.
 name: Выпуск
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   deb:
     runs-on: ubuntu-24.04
@@ -32,7 +33,26 @@ jobs:
             echo "== $system"
             packaging/check-deb.sh "$system"
           done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sit-tracker-ubuntu
+          path: dist/*.deb
+          if-no-files-found: error
+  windows:
+    uses: ./.github/workflows/windows.yml
+  release:
+    needs: [deb, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
       - name: Выпуск
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.deb --verify-tag --title "Учёт сидения ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "Учёт сидения ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md

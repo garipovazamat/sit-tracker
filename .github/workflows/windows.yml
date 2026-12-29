@@ -1,15 +1,19 @@
-# Проверяет программу в настоящей Windows; ничего не собирает и не выкладывает.
+# Проверяет программу в настоящей Windows, собирает установщик и проверяет его на том же
+# компьютере. Готовый файл — в артефактах прогона; в Releases его выкладывает release.yml.
 name: Windows
 on:
   push:
     branches: [windows]
+  workflow_call:
 permissions:
   contents: read
 env:
   # Иначе русский текст не выводится в журнал прогона.
   PYTHONIOENCODING: utf-8
+  # Цвета PowerShell в примечаниях — мусор.
+  NO_COLOR: 1
 jobs:
-  tests:
+  windows:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -39,3 +43,15 @@ jobs:
       - name: Mypy
         if: ${{ !cancelled() }}
         run: python .github/annotate.py mypy uv run mypy src
+      - name: Сборка установщика
+        id: build
+        if: ${{ !cancelled() }}
+        run: python .github/annotate.py "сборка" pwsh packaging/build-windows.ps1
+      - name: Установка, запуск, обновление и удаление
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python .github/annotate.py "установщик" pwsh packaging/check-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sit-tracker-windows
+          path: dist/*.exe
+          if-no-files-found: error
