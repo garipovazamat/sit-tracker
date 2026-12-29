@@ -1,0 +1,38 @@
+# По метке версии (v0.1.0) проверяет программу, собирает .deb и выкладывает его в Releases.
+name: Выпуск
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Метка совпадает с версией программы
+        run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+      - name: Сборка пакета
+        run: packaging/build-deb.sh
+      - name: Установка пакета вместе с библиотеками, которые нужны Qt
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ./dist/*.deb
+      - name: Тесты
+        env:
+          SIT_TRACKER_MODELS: /opt/sit-tracker/models
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src
+          uv run pytest -q
+      - name: Пакет в чистых системах
+        run: |
+          for system in ubuntu:24.04 ubuntu:26.04 debian:12 debian:13; do
+            echo "== $system"
+            packaging/check-deb.sh "$system"
+          done
+      - name: Выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.deb --verify-tag --title "Учёт сидения ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md

@@ -1,0 +1,18 @@
+Учёт сидения: https://github.com/garipovazamat/sit-tracker
+
+Вместе с программой поставляются:
+
+Python: лицензия PSF, /opt/sit-tracker/lib/python3.12/LICENSE.txt
+Qt и PySide6: LGPL 3, /usr/share/common-licenses/LGPL-3
+  Исходный код: https://code.qt.io. Файлы библиотек в
+  /opt/sit-tracker/lib/python3.12/site-packages/PySide6 можно заменить своими.
+OpenCV: Apache 2.0, /usr/share/common-licenses/Apache-2.0
+  Лицензии библиотек внутри неё, в том числе FFmpeg (LGPL 2.1): LICENSE-3RD-PARTY.txt в
+  /opt/sit-tracker/lib/python3.12/site-packages/opencv_python_headless-*.dist-info
+NumPy: BSD, папка licenses в
+  /opt/sit-tracker/lib/python3.12/site-packages/numpy-*.dist-info
+Модель YuNet, поиск лица: MIT, Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
+Модель YOLOX-S, поиск человека: Apache 2.0, https://github.com/Megvii-BaseDetection/YOLOX
+
+Сама программа, как и модель YuNet, распространяется по лицензии MIT:
+
