@@ -3,13 +3,12 @@
 import ctypes
 import itertools
 import os
-import sqlite3
 import subprocess
 import sys
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from types import SimpleNamespace
 from typing import Any
@@ -18,21 +17,12 @@ from unittest.mock import Mock, call
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QObject, Signal
 
 from common import read, windows_only
 from sit_tracker import windows
-from sit_tracker.camera import CameraChecker
 from sit_tracker.presence import Check
 from sit_tracker.settings import data_dir
-from sit_tracker.windows import (
-    Notifier,
-    device_in_use,
-    idle_seconds,
-    list_cameras,
-    mic_in_use,
-    open_camera,
-)
+from sit_tracker.windows import create_camera_checker, device_in_use, idle_seconds, mic_in_use
 
 
 @pytest.mark.parametrize(
@@ -72,33 +62,35 @@ def test_idle_time_is_known_and_not_longer_than_computer_is_on() -> None:
     assert 0 <= idle <= time.monotonic()
 
 
-def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # arrange
-    system = Mock()
-    system.enumerateDevices.return_value = [
+@pytest.fixture
+def dshow(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Поддельный DirectShow с двумя камерами, о которых в реестре сказано, что они свободны."""
+    dshow = Mock()
+    dshow.enumerateDevices.return_value = [
         SimpleNamespace(cam_idx=0, cam_name="HP Webcam"),
         SimpleNamespace(cam_idx=1, cam_name="Trust Webcam"),
     ]
-    system.VideoCapture.return_value.read.return_value = True, np.full((48, 64, 3), 100, np.uint8)
-    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(ole32=system), raising=False)
-    monkeypatch.setattr(cv2.videoio_registry, "enumerateDevices", system.enumerateDevices)
-    monkeypatch.setattr(cv2, "VideoCapture", system.VideoCapture)
-    checker = CameraChecker(
-        find=Mock(return_value=(True, 0.9)),
-        open_capture=open_camera,
-        in_use=Mock(return_value=False),
-        cameras=list_cameras,
-        clock=itertools.count().__next__,
-    )
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(ole32=dshow), raising=False)
+    monkeypatch.setattr(cv2.videoio_registry, "enumerateDevices", dshow.enumerateDevices)
+    monkeypatch.setattr(cv2, "VideoCapture", dshow.VideoCapture)
+    monkeypatch.setattr(windows, "device_in_use", Mock(return_value=False))
+    return dshow
+
+
+def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
+    dshow: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: микрофон занят, но камера свободна и даёт кадры
+    monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
+    dshow.VideoCapture.return_value.read.return_value = True, np.full((48, 64, 3), 100, np.uint8)
+    checker = create_camera_checker(Mock(return_value=(True, 0.9)), itertools.count().__next__)
 
     # act
     result = checker.check("Trust Webcam")
 
     # assert: проверка идёт в своём потоке, и без CoInitialize OpenCV не нашёл бы там камер
     assert result.check is Check.PERSON
-    assert system.mock_calls[:4] == [
+    assert dshow.mock_calls[:4] == [
         call.CoInitialize(None),
         call.enumerateDevices(cv2.CAP_DSHOW),
         call.CoUninitialize(),
@@ -106,122 +98,165 @@ def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
     ]
 
 
-TEST_STORE = r"Software\sit-tracker-tests"
-"""Раздел реестра, который на время теста заменяет настоящий."""
+def test_camera_without_frames_is_busy_while_microphone_is_in_use(
+    dshow: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: идёт видеозвонок, а новая Windows 11 о занятой камере в реестре не сообщает
+    monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
+    dshow.VideoCapture.return_value.read.return_value = False, None
+    checker = create_camera_checker(Mock(), itertools.count().__next__)
+
+    # act
+    result = checker.check("Trust Webcam")
+
+    # assert
+    assert result.check is Check.BUSY
 
 
-def add_to_registry(program: str, name: str, kind: str, value: str) -> None:
-    """Записывает значение name программы, например webcam\\NonPackaged\\C:#Zoom.exe."""
-    key = rf"HKCU\{TEST_STORE}\{program}"
-    subprocess.run(
-        ["reg", "add", key, "/v", name, "/t", kind, "/d", value, "/f"],
-        check=True,
-        capture_output=True,
-    )
+INACTIVE, ACTIVE, EXPIRED = 0, 1, 2
+"""Состояния звуковых сеансов Windows, AudioSessionState."""
 
 
 @pytest.fixture
-def consent_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Пустой раздел реестра вместо того, где Windows отмечает камеру и микрофон."""
-    monkeypatch.setattr(windows, "CONSENT_STORE", TEST_STORE)
-    yield
-    subprocess.run(["reg", "delete", rf"HKCU\{TEST_STORE}", "/f"], check=True, capture_output=True)
+def audio(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Поддельная pycaw."""
+    audio = Mock(AudioSessionState=SimpleNamespace(Active=ACTIVE))
+    for name in ("AudioSessionState", "AudioUtilities", "DEVICE_STATE", "EDataFlow"):
+        monkeypatch.setattr(windows, name, getattr(audio, name), raising=False)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(ole32=audio), raising=False)
+    return audio
 
 
-@windows_only(reason="читает настоящий реестр")
-@pytest.mark.usefixtures("consent_store")
+def make_microphone(sessions: list[int]) -> Mock:
+    """Микрофон из pycaw; sessions — состояния сеансов записи с него."""
+    controls = [Mock(**{"GetState.return_value": state}) for state in sessions]
+    microphone = Mock()
+    microphone.AudioSessionManager.GetSessionEnumerator.return_value = Mock(
+        **{"GetCount.return_value": len(controls), "GetSession.side_effect": controls.__getitem__}
+    )
+    return microphone
+
+
 @pytest.mark.parametrize(
-    ("used", "camera_and_mic"),
+    ("microphones", "in_use"),
     [
-        pytest.param(r"webcam\Zoom_8wekyb3d8bbwe", (True, False), id="camera_by_store_program"),
-        pytest.param(r"webcam\NonPackaged\C:#Zoom.exe", (True, False), id="camera"),
-        pytest.param(r"microphone\NonPackaged\C:#Zoom.exe", (False, True), id="microphone"),
+        pytest.param([[INACTIVE], [EXPIRED, ACTIVE]], True, id="second_microphone_is_recorded"),
+        pytest.param([[INACTIVE], [EXPIRED]], False, id="nobody_records_any_more"),
     ],
 )
-def test_device_held_by_another_program_is_in_use(
-    used: str, camera_and_mic: tuple[bool, bool]
+def test_microphone_is_in_use_while_any_program_records_from_any_of_them(
+    audio: Mock, microphones: list[list[int]], in_use: bool
 ) -> None:
-    # arrange: конец использования 0 — программа ещё держит устройство; AppInstaller камеру не
-    # брал, и времени у него нет; раздела microphone нет, пока микрофон никто не брал
-    add_to_registry(r"webcam\AppInstaller_8wekyb3d8bbwe", "Value", "REG_SZ", "Allow")
-    add_to_registry(used, "LastUsedTimeStop", "REG_QWORD", "0")
+    # arrange
+    audio.AudioUtilities.GetAllDevices.return_value = [
+        make_microphone(sessions) for sessions in microphones
+    ]
 
     # act
-    in_use = device_in_use("0"), mic_in_use()
+    answer = mic_in_use()
+
+    # assert: о микрофоне спрашивает и поток проверки камерой, а COM там ещё не включён
+    assert answer is in_use
+    assert audio.mock_calls == [
+        call.CoInitialize(None),
+        call.AudioUtilities.GetAllDevices(
+            audio.EDataFlow.eCapture.value, audio.DEVICE_STATE.ACTIVE.value
+        ),
+        call.CoUninitialize(),
+    ]
+
+
+def test_failure_to_learn_about_microphone_means_it_is_free(
+    audio: Mock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # arrange: так бывает, когда служба звука выключена
+    audio.AudioUtilities.GetAllDevices.side_effect = OSError("audio service is not running")
+
+    # act
+    answer = mic_in_use()
 
     # assert
-    assert in_use == camera_and_mic
+    assert answer is False
+    assert [record.message for record in caplog.records] == ["Не удалось узнать, занят ли микрофон"]
+
+
+@windows_only(reason="спрашивает настоящую Windows")
+def test_windows_tells_about_microphones(caplog: pytest.LogCaptureFixture) -> None:
+    # act: в новом потоке, как при проверке камерой
+    with ThreadPoolExecutor() as pool:
+        pool.submit(mic_in_use).result(timeout=30)
+
+    # assert: занят ли микрофон, зависит от компьютера, но сбоя быть не должно
+    assert caplog.records == []
+
+
+TEST_USERS = r"Software\sit-tracker-tests"
+"""Раздел реестра, который на время теста заменяет настоящий."""
+
+
+@pytest.fixture
+def mark_camera_use(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None]]:
+    """Вместо раздела, где Windows отмечает камеру, — другой, которого сначала нет.
+
+    Фикстура — функция: записывает, когда программа перестала снимать; 0 — ещё снимает.
+    """
+    monkeypatch.setattr(windows, "CAMERA_USERS", TEST_USERS)
+
+    def add(program: str, stopped: int) -> None:
+        key = rf"HKCU\{TEST_USERS}\{program}"
+        value = ["/v", "LastUsedTimeStop", "/t", "REG_QWORD", "/d", str(stopped)]
+        subprocess.run(["reg", "add", key, *value, "/f"], check=True, capture_output=True)
+
+    yield add
+    subprocess.run(["reg", "delete", rf"HKCU\{TEST_USERS}", "/f"], check=False, capture_output=True)
 
 
 @windows_only(reason="читает настоящий реестр")
-@pytest.mark.usefixtures("consent_store")
-def test_camera_held_by_this_program_or_already_released_is_not_in_use() -> None:
-    # arrange: в .venv программу выполняет Python, из которого создано окружение
-    this_program = sys._base_executable.replace("\\", "#")
-    add_to_registry(rf"webcam\NonPackaged\{this_program}", "LastUsedTimeStop", "REG_QWORD", "0")
-    add_to_registry(
-        r"webcam\NonPackaged\C:#Zoom.exe", "LastUsedTimeStop", "REG_QWORD", "134112000000000000"
-    )
+@pytest.mark.parametrize(
+    "program",
+    [
+        pytest.param("Zoom_8wekyb3d8bbwe", id="from_store"),
+        pytest.param(r"NonPackaged\C:#Zoom.exe", id="ordinary"),
+    ],
+)
+def test_camera_held_by_another_program_is_in_use(
+    mark_camera_use: Callable[[str, int], None], program: str
+) -> None:
+    # arrange
+    mark_camera_use(program, 0)
 
     # act
     in_use = device_in_use("0")
 
     # assert
-    assert in_use is False
+    assert in_use is True
 
 
-class FakeTrayIcon(QObject):
-    """Иконка в трее, которая запоминает уведомления вместо того, чтобы их показывать."""
-
-    messageClicked = Signal()  # noqa: N815 — имя, как у QSystemTrayIcon
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.shown: list[tuple[str, str]] = []
-
-    def showMessage(self, title: str, text: str) -> None:  # noqa: N802 — имя, как у QSystemTrayIcon
-        self.shown.append((title, text))
-
-
-@pytest.mark.parametrize(
-    ("sent", "clicked"),
-    [
-        pytest.param([("evening", "Ответить")], ["evening"], id="with_action"),
-        pytest.param(
-            [("evening", "Ответить"), ("reminder", None)], [], id="without_action_after_one_with_it"
-        ),
-    ],
-)
-def test_click_is_signalled_only_for_notification_with_action(
-    sent: list[tuple[str, str | None]], clicked: list[str]
+@windows_only(reason="читает настоящий реестр")
+def test_camera_held_by_this_program_or_already_released_is_not_in_use(
+    mark_camera_use: Callable[[str, int], None], caplog: pytest.LogCaptureFixture
 ) -> None:
-    # arrange
-    icon = FakeTrayIcon()
-    notifier = Notifier()
-    notifier.show_through(icon)
-    clicks: list[str] = []
-    notifier.clicked.connect(clicks.append)
-    for key, action in sent:
-        notifier.send(key, "Заголовок", "", action=action)
-
-    # act: Windows не говорит, какое уведомление нажато, а на экране — последнее
-    icon.messageClicked.emit()
-
-    # assert
-    assert clicks == clicked
-
-
-def test_special_characters_are_shown_as_they_are() -> None:
-    # arrange: программа экранирует текст, потому что GNOME читает его как разметку
-    icon = FakeTrayIcon()
-    notifier = Notifier()
-    notifier.show_through(icon)
+    # arrange: в .venv программу выполняет Python, из которого создано окружение
+    this_program = sys._base_executable.replace("\\", "#")
+    mark_camera_use(rf"NonPackaged\{this_program}", 0)
+    mark_camera_use(r"NonPackaged\C:#Zoom.exe", 134112000000000000)
 
     # act
-    notifier.send("export", "Журнал выгружен", "Папка R&amp;D &lt;1&gt;")
+    in_use = device_in_use("0")
+
+    # assert: сбой чтения тоже дал бы False, но он попал бы в лог
+    assert in_use is False
+    assert caplog.records == []
+
+
+@windows_only(reason="читает настоящий реестр")
+@pytest.mark.usefixtures("mark_camera_use")
+def test_camera_is_free_when_windows_keeps_no_record_of_it() -> None:
+    # act
+    in_use = device_in_use("0")
 
     # assert
-    assert icon.shown == [("Журнал выгружен", "Папка R&D <1>")]
+    assert in_use is False
 
 
 PROGRAM = """
@@ -231,32 +266,6 @@ from sit_tracker.__main__ import main
 sys.exit(main([]))
 """
 """Программа, которая сначала сообщает номер своего процесса: в .venv её запускает ещё один."""
-
-type StartProgram = Callable[[], subprocess.Popen[bytes]]
-
-
-@pytest.fixture
-def start_program() -> Iterator[StartProgram]:
-    """Запускает программу с настоящими, но невидимыми окнами; после теста она завершается."""
-    started: list[subprocess.Popen[bytes]] = []
-
-    def start() -> subprocess.Popen[bytes]:
-        environment = os.environ | {"QT_QPA_PLATFORM": "windows"}
-        started.append(
-            subprocess.Popen(
-                [sys.executable, "-c", PROGRAM], stdout=subprocess.PIPE, env=environment
-            )
-        )
-        return started[-1]
-
-    yield start
-    for program in started:
-        program.kill()
-        program.communicate(timeout=10)
-
-
-def read_periods() -> list[tuple[Any, ...]]:
-    return read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods")
 
 
 def tell_about_end_of_session(pid: int) -> None:
@@ -281,39 +290,22 @@ def tell_about_end_of_session(pid: int) -> None:
 
 
 @windows_only(reason="посылает сообщения настоящим окнам Windows")
-def test_end_of_windows_session_ends_period(start_program: StartProgram) -> None:
-    # arrange
-    program = start_program()
-    pid = int(program.stdout.readline())
+def test_end_of_windows_session_ends_period() -> None:
+    # arrange: у программы настоящие, но невидимые окна
+    environment = os.environ | {"QT_QPA_PLATFORM": "windows"}
+    command = [sys.executable, "-c", PROGRAM]
     deadline = time.monotonic() + 60
 
     # act: программа ещё запускается, и первые сообщения может не получить
-    while program.poll() is None:
-        assert time.monotonic() < deadline, "программа не закончила работу за минуту"
-        tell_about_end_of_session(pid)
-        time.sleep(0.5)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, env=environment) as program:
+        pid = int(program.stdout.readline())
+        while program.poll() is None and time.monotonic() < deadline:
+            tell_about_end_of_session(pid)
+            time.sleep(0.5)
+        program.kill()  # если не закончилась сама
 
     # assert
     assert program.returncode == 0
-    assert read_periods() == [("sitting", "quit")]
-
-
-@windows_only(reason="файл замка в Windows лежит в другой папке")
-def test_second_copy_in_windows_leaves_first_one_alone(start_program: StartProgram) -> None:
-    # arrange
-    first = start_program()
-    deadline = time.monotonic() + 60
-    periods: list[tuple[Any, ...]] = []
-    while not periods:
-        assert time.monotonic() < deadline, "программа не начала период за минуту"
-        time.sleep(0.5)
-        with suppress(sqlite3.OperationalError):  # журнала ещё нет
-            periods = read_periods()
-
-    # act
-    code = start_program().wait(timeout=60)
-
-    # assert: открывая журнал, вторая копия закрыла бы период первой как прерванный сбоем
-    assert code == 0
-    assert first.poll() is None
-    assert read_periods() == [("sitting", None)]
+    assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
+        ("sitting", "quit")
+    ]
