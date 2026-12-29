@@ -8,10 +8,10 @@
 
 ## Установка
 
-В папке программы:
-
 ```bash
 sudo apt install libxcb-cursor0
+git clone https://github.com/garipovazamat/sit-tracker.git
+cd sit-tracker
 uv sync
 uv run sit-tracker setup
 ```
