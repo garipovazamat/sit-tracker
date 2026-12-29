@@ -3,6 +3,8 @@ name = "sit-tracker"
 version = "0.1.0"
 description = "Учёт сидения за компьютером: предупреждает о долгом сидении и ведёт журнал"
 requires-python = "==3.12.*"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "numpy==2.5.5",
     "opencv-python-headless==5.1.0.95",
