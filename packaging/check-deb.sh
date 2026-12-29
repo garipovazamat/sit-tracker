@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-docker run --rm -i -v "$PWD/dist:/dist:ro" -v "$PWD/tests/images:/images:ro" "$1" \
+docker run --rm -i -v "$PWD/dist:/dist:ro" -v "$PWD/tests/images:/images:ro" \
+    -v "$PWD/packaging:/packaging:ro" "$1" \
     bash -euo pipefail <<'E2'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -19,16 +20,7 @@ fi
 echo "библиотеки на месте"
 
 useradd --create-home user
-su user -c '/opt/sit-tracker/bin/python3.12 -I -' <<'PY'
-import cv2
-
-from sit_tracker.detector import PersonDetector
-from sit_tracker.setup_cmd import models_dir
-
-detector = PersonDetector(models_dir())
-assert detector.find(cv2.imread("/images/astronaut.png")[230:])[0], "человек не найден"
-assert not detector.find(cv2.imread("/images/coffee.png"))[0], "чашка принята за человека"
-PY
+su user -c '/opt/sit-tracker/bin/python3.12 -I /packaging/check_detector.py /images'
 echo "человек без лица найден, чашка нет"
 
 su user -c 'QT_QPA_PLATFORM=offscreen timeout 5 sit-tracker' 2>/tmp/run.log || true
