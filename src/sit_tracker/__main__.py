@@ -36,7 +36,7 @@ from sit_tracker.models import ModelError
 from sit_tracker.settings import config_dir, data_dir
 from sit_tracker.setup_cmd import models_dir, prepare_computer
 from sit_tracker.system import Clock
-from sit_tracker.ui.texts import APP_NAME
+from sit_tracker.ui.texts import APP_NAME, describe_error
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +160,7 @@ def _take_lock() -> QLockFile | None:
         raise OSError(
             "нет папки для служебных файлов, проверьте переменную окружения XDG_RUNTIME_DIR"
         )
-    lock = QLockFile(f"{folder}/sit-tracker.lock")
+    lock = QLockFile(str(Path(folder, "sit-tracker.lock")))
     # По умолчанию замок старше 30 секунд Qt считает брошенным.
     lock.setStaleLockTime(0)
     if lock.tryLock(0):
@@ -195,7 +195,7 @@ def _explain_failure(error: Exception) -> str:
                 "Чтобы начать новый журнал, переименуйте этот файл."
             )
         case _:
-            return f"Ошибка при запуске: {error}."
+            return f"Ошибка при запуске: {describe_error(error)}."
 
 
 def _create_camera_check() -> BackgroundCheck | None:

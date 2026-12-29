@@ -29,7 +29,7 @@ from sit_tracker.system import Clock
 from sit_tracker.ui.journal_window import JournalWindow
 from sit_tracker.ui.reminder_window import ReminderWindow
 from sit_tracker.ui.settings_window import SettingsWindow
-from sit_tracker.ui.texts import reminder_text
+from sit_tracker.ui.texts import describe_error, reminder_text
 from sit_tracker.ui.tray import Tray
 from sit_tracker.ui.wellbeing_window import WellbeingWindow
 
@@ -208,7 +208,7 @@ class App(QObject):
             self._tell(
                 "settings",
                 "Настройки не записались",
-                f"Они действуют только до выхода из программы. {error}",
+                f"Они действуют только до выхода из программы. {describe_error(error)}",
             )
 
     def _open_settings(self) -> None:
@@ -262,7 +262,7 @@ class App(QObject):
             export_csv(self._journal, Path(folder), self._tz)
         except (OSError, sqlite3.Error) as error:
             log.exception("Выгрузка не удалась")
-            self._tell("export", "Выгрузка не удалась", str(error))
+            self._tell("export", "Выгрузка не удалась", describe_error(error))
         else:
             self._tell("export", "Журнал выгружен", f"Файлы periods.csv и wellbeing.csv: {folder}")
 

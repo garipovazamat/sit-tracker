@@ -59,6 +59,11 @@ class IconSpec:
     """Знак неисправности."""
 
 
+def describe_error(error: Exception) -> str:
+    """Текст ошибки для человека: в тексте OSError Python удваивает обратные черты пути."""
+    return str(error).replace("\\\\", "\\")
+
+
 def icon_spec(s: Status) -> IconSpec:
     """Вид иконки для состояния программы: цвет показывает, как близок порог."""
     match s.state:

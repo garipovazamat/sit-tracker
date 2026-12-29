@@ -9,7 +9,7 @@ from PySide6.QtCore import QStandardPaths
 
 from sit_tracker.models import FACE, PERSON, ModelError, fetch, verified
 from sit_tracker.settings import data_dir
-from sit_tracker.ui.texts import APP_NAME
+from sit_tracker.ui.texts import APP_NAME, describe_error
 
 MODELS = (FACE, PERSON)
 """Модели, без которых не работает проверка камерой."""
@@ -55,7 +55,7 @@ def prepare_computer() -> int:
             return 0
         shortcut = _create_shortcut()
     except (ModelError, OSError) as error:
-        print(f"Не получилось: {error}")
+        print(f"Не получилось: {describe_error(error)}")
         print("Повторите команду: модели, которые уже скачаны целиком, заново не скачиваются.")
         return 1
     print(f"Готово: в меню приложений появилась программа «{APP_NAME}» ({shortcut}).")
