@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from cv2.typing import MatLike
 
+from common import windows_only
 from sit_tracker.detector import PersonDetector
 from sit_tracker.models import FACE, PERSON, ModelError
 
@@ -128,3 +129,17 @@ def test_missing_figure_model_is_refused(tmp_path: Path) -> None:
     # act, assert
     with pytest.raises(ModelError):
         PersonDetector(tmp_path)
+
+
+@needs_models
+@windows_only(reason="в Linux OpenCV открывает файл с любым именем")
+def test_models_are_loaded_from_folder_with_russian_name(tmp_path: Path) -> None:
+    # arrange: в путь к папке программы входит имя пользователя
+    folder = tmp_path / "Иван"
+    shutil.copytree(MODELS, folder)
+
+    # act
+    answer = PersonDetector(folder).find(np.full((480, 640, 3), 128, np.uint8))
+
+    # assert
+    assert answer == (False, pytest.approx(0, abs=0.03))

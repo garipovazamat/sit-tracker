@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from cv2.typing import MatLike
+from numpy.typing import NDArray
 
 from sit_tracker.models import FACE, PERSON, Model, ModelError, verified
 
@@ -44,12 +45,13 @@ class PersonDetector:
         # у OpenCV в программе нет.
         cv2.setNumThreads(_THREADS)
         self._faces = cv2.FaceDetectorYN.create(
-            _find_model(FACE, folder),
-            "",
+            "onnx",
+            _read_model(FACE, folder),
+            np.empty(0, np.uint8),
             (_FACE_WIDTH, _FACE_WIDTH),
             score_threshold=_FACE_CONFIDENCE,
         )
-        self._figures = cv2.dnn.readNet(_find_model(PERSON, folder))
+        self._figures = cv2.dnn.readNetFromONNX(_read_model(PERSON, folder))
 
     def find(self, frame: MatLike) -> tuple[bool, float]:
         """Есть ли человек на кадре BGR и уверенность 0..1.
@@ -93,8 +95,10 @@ class PersonDetector:
         return float(scores[heights >= _FIGURE_HEIGHT * used_height].max(initial=0.0))
 
 
-def _find_model(m: Model, folder: Path) -> str:
+def _read_model(m: Model, folder: Path) -> NDArray[np.uint8]:
+    # Сама OpenCV в Windows не открывает файл, если в пути есть русские буквы, а они там бывают
+    # из-за имени пользователя.
     path = verified(m, folder)
     if path is None:
         raise ModelError(f"В {folder} нет модели {m.file}, или она испорчена")
-    return str(path)
+    return np.fromfile(path, np.uint8)
