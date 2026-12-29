@@ -65,16 +65,11 @@ def test_idle_time_is_known_and_not_longer_than_computer_is_on() -> None:
 
 @pytest.fixture
 def dshow(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    """Поддельный DirectShow с двумя камерами, о которых в реестре сказано, что они свободны."""
+    """Поддельный DirectShow вместо того, к которому обращается OpenCV."""
     dshow = Mock()
-    dshow.enumerateDevices.return_value = [
-        SimpleNamespace(cam_idx=0, cam_name="HP Webcam"),
-        SimpleNamespace(cam_idx=1, cam_name="Trust Webcam"),
-    ]
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(ole32=dshow), raising=False)
     monkeypatch.setattr(cv2.videoio_registry, "enumerateDevices", dshow.enumerateDevices)
     monkeypatch.setattr(cv2, "VideoCapture", dshow.VideoCapture)
-    monkeypatch.setattr(windows, "device_in_use", Mock(return_value=False))
     return dshow
 
 
@@ -82,9 +77,14 @@ def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
     dshow: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # arrange: микрофон занят, но камера свободна и даёт кадры
+    dshow.enumerateDevices.return_value = [
+        SimpleNamespace(cam_idx=0, cam_name="HP Webcam"),
+        SimpleNamespace(cam_idx=1, cam_name="Trust Webcam"),
+    ]
+    monkeypatch.setattr(windows, "device_in_use", Mock(return_value=False))
     monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
     dshow.VideoCapture.return_value.read.return_value = True, np.full((48, 64, 3), 100, np.uint8)
-    checker = CameraChecker(Mock(return_value=(True, 0.9)), itertools.count().__next__)
+    checker = CameraChecker(Mock(return_value=(True, 0.9)), clock=itertools.count().__next__)
 
     # act
     result = checker.check("Trust Webcam")
@@ -103,9 +103,11 @@ def test_camera_without_frames_is_busy_while_microphone_is_in_use(
     dshow: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # arrange: идёт видеозвонок, а новая Windows 11 о занятой камере в реестре не сообщает
+    dshow.enumerateDevices.return_value = [SimpleNamespace(cam_idx=0, cam_name="Trust Webcam")]
+    monkeypatch.setattr(windows, "device_in_use", Mock(return_value=False))
     monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
     dshow.VideoCapture.return_value.read.return_value = False, None
-    checker = CameraChecker(Mock(), itertools.count().__next__)
+    checker = CameraChecker(Mock(), clock=itertools.count().__next__)
 
     # act
     result = checker.check("Trust Webcam")
@@ -155,7 +157,7 @@ class FakeMicrophone:
         pytest.param([[INACTIVE], [EXPIRED]], False, id="nobody_records_any_more"),
     ],
 )
-def test_microphone_is_in_use_while_any_program_records_from_any_of_them(
+def test_microphone_is_in_use_while_some_program_records_from_one_of_microphones(
     audio: Mock, microphones: list[list[int]], in_use: bool
 ) -> None:
     # arrange
@@ -199,25 +201,26 @@ def test_failure_to_learn_about_microphone_means_it_is_free(
 
 
 @windows_only(reason="спрашивает настоящую Windows")
-def test_windows_tells_about_microphones(caplog: pytest.LogCaptureFixture) -> None:
+def test_question_about_microphones_from_new_thread_does_not_fail(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     # act: в новом потоке, как при проверке камерой
     with ThreadPoolExecutor() as pool:
         pool.submit(mic_in_use).result(timeout=30)
 
-    # assert: занят ли микрофон, зависит от компьютера, но сбоя быть не должно
+    # assert: сам ответ зависит от компьютера, а сбой попал бы в лог
     assert caplog.records == []
 
 
 TEST_USERS = r"Software\sit-tracker-tests"
 """Раздел реестра, который на время теста заменяет настоящий."""
+ANY_CAMERA = "0"
+"""Номер камеры; на ответ он не влияет: какая из камер занята, Windows не сообщает."""
 
 
 @pytest.fixture
 def mark_camera_use(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None]]:
-    """Вместо раздела, где Windows отмечает камеру, — другой, которого сначала нет.
-
-    Фикстура — функция: записывает, когда программа перестала снимать; 0 — ещё снимает.
-    """
+    """Записывает в раздел для тестов, когда программа перестала снимать; 0 — ещё снимает."""
     monkeypatch.setattr(windows, "CAMERA_USERS", TEST_USERS)
 
     def add(program: str, stopped: int) -> None:
@@ -226,7 +229,7 @@ def mark_camera_use(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, 
         subprocess.run(["reg", "add", key, *value, "/f"], check=True, capture_output=True)
 
     yield add
-    subprocess.run(["reg", "delete", rf"HKCU\{TEST_USERS}", "/f"], check=False, capture_output=True)
+    subprocess.run(["reg", "delete", rf"HKCU\{TEST_USERS}", "/f"], check=True, capture_output=True)
 
 
 @windows_only(reason="читает настоящий реестр")
@@ -234,7 +237,7 @@ def mark_camera_use(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, 
     "program",
     [
         pytest.param("Zoom_8wekyb3d8bbwe", id="from_store"),
-        pytest.param(r"NonPackaged\C:#Zoom.exe", id="ordinary"),
+        pytest.param(r"NonPackaged\C:#Zoom.exe", id="not_from_store"),
     ],
 )
 def test_camera_held_by_another_program_is_in_use(
@@ -244,7 +247,7 @@ def test_camera_held_by_another_program_is_in_use(
     mark_camera_use(program, 0)
 
     # act
-    in_use = device_in_use("0")
+    in_use = device_in_use(ANY_CAMERA)
 
     # assert
     assert in_use is True
@@ -257,10 +260,11 @@ def test_camera_held_by_this_program_or_already_released_is_not_in_use(
     # arrange: в .venv программу выполняет Python, из которого создано окружение
     this_program = sys._base_executable.replace("\\", "#")
     mark_camera_use(rf"NonPackaged\{this_program}", 0)
+    # Zoom камеру уже отпустил: время не ноль, а какое — неважно
     mark_camera_use(r"NonPackaged\C:#Zoom.exe", 134112000000000000)
 
     # act
-    in_use = device_in_use("0")
+    in_use = device_in_use(ANY_CAMERA)
 
     # assert: сбой чтения тоже дал бы False, но он попал бы в лог
     assert in_use is False
@@ -268,13 +272,18 @@ def test_camera_held_by_this_program_or_already_released_is_not_in_use(
 
 
 @windows_only(reason="читает настоящий реестр")
-@pytest.mark.usefixtures("mark_camera_use")
-def test_camera_is_free_when_windows_keeps_no_record_of_it() -> None:
-    # act
-    in_use = device_in_use("0")
+def test_camera_nobody_has_ever_used_is_free(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # arrange: раздел о камере Windows создаёт, когда её берут впервые
+    monkeypatch.setattr(windows, "CAMERA_USERS", r"Software\sit-tracker-tests-missing")
 
-    # assert
+    # act
+    in_use = device_in_use(ANY_CAMERA)
+
+    # assert: это не сбой, и предупреждать о нём в логе незачем
     assert in_use is False
+    assert caplog.records == []
 
 
 PROGRAM = """
@@ -308,8 +317,9 @@ def tell_about_end_of_session(pid: int) -> None:
 
 
 @windows_only(reason="посылает сообщения настоящим окнам Windows")
-def test_end_of_windows_session_ends_period() -> None:
-    # arrange: у программы настоящие, но невидимые окна
+def test_program_records_end_of_sitting_when_windows_session_ends() -> None:
+    # arrange: программа при запуске сама начинает период «сидит»; окна у неё настоящие, но
+    # невидимые, и о выходе из Windows она узнаёт через них
     environment = os.environ | {"QT_QPA_PLATFORM": "windows"}
     command = [sys.executable, "-c", PROGRAM]
     deadline = time.monotonic() + 30
@@ -322,7 +332,7 @@ def test_end_of_windows_session_ends_period() -> None:
             time.sleep(0.5)
         program.kill()  # если не закончилась сама
 
-    # assert
+    # assert: без этого сообщения период остался бы незакрытым, без end_reason
     assert program.returncode == 0
     assert read(data_dir() / "journal.db", "SELECT kind, end_reason FROM periods") == [
         ("sitting", "quit")

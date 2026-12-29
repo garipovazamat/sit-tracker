@@ -90,6 +90,8 @@ def device_in_use(device: str) -> bool:  # noqa: ARG001 — какая из ка
     own_key = "\\" + own.value.replace("\\", "#").casefold()
     try:
         return any(not key.casefold().endswith(own_key) for key in _find_active(CAMERA_USERS))
+    except FileNotFoundError:  # камеру ещё никто не брал
+        return False
     except OSError:
         log.warning("Не удалось узнать, занята ли камера", exc_info=True)
         return False

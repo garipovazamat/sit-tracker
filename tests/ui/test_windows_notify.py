@@ -87,7 +87,8 @@ def test_notification_refused_by_windows_is_only_logged(
     library: Mock, caplog: pytest.LogCaptureFixture
 ) -> None:
     # arrange: так бывает, когда служба уведомлений выключена
-    library.InteractableWindowsToaster.side_effect = OSError("notification platform is unavailable")
+    toaster = library.InteractableWindowsToaster.return_value
+    toaster.show_toast.side_effect = OSError("notification platform is unavailable")
 
     # act
     Notifier().send("reminder", "Пора встать", "")
