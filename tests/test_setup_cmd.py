@@ -77,6 +77,25 @@ def test_without_library_nothing_is_downloaded_and_command_that_installs_it_is_p
 
 
 @pytest.mark.usefixtures("load_library")
+def test_models_installed_with_program_are_not_downloaded(
+    server: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # arrange: пакет .deb кладёт модели в папку самой программы
+    models = tmp_path / "program" / "models"
+    models.mkdir(parents=True)
+    (models / "face.onnx").write_bytes(b"face weights")
+    (models / "person.onnx").write_bytes(b"person weights")
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "program"))
+
+    # act
+    code = main(["setup"])
+
+    # assert
+    assert code == 0
+    assert requested(server) == []
+
+
+@pytest.mark.usefixtures("load_library")
 @pytest.mark.parametrize(
     ("installed", "downloaded"),
     [
