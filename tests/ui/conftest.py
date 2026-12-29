@@ -1,6 +1,7 @@
 """Приложение Qt для тестов интерфейса; на настоящем экране ничего не появляется."""
 
 from collections.abc import Iterator
+from contextlib import chdir
 
 import pytest
 from PySide6.QtCore import QLocale
@@ -23,7 +24,9 @@ def application(tmp_path_factory: pytest.TempPathFactory) -> QApplication:
     QLocale.setDefault(QLocale(QLocale.Language.English))
     screens = tmp_path_factory.mktemp("qt") / "screens.json"
     screens.write_text(SCREENS, encoding="utf-8")
-    return QApplication(["tests", "-platform", f"offscreen:configfile={screens}"])
+    # Имя файла без папки: по двоеточию после буквы диска Qt оборвала бы путь.
+    with chdir(screens.parent):
+        return QApplication(["tests", "-platform", f"offscreen:configfile={screens.name}"])
 
 
 @pytest.fixture

@@ -22,7 +22,7 @@ from PySide6.QtGui import QAction, QGuiApplication, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QWidget
 
-from common import MOSCOW, broken_journal, moscow, read
+from common import MOSCOW, broken_journal, linux_only, moscow, read
 from sit_tracker.app import App, is_in_call
 from sit_tracker.background_check import BackgroundCheck
 from sit_tracker.camera import Camera, CheckResult
@@ -705,6 +705,7 @@ def test_journal_is_exported_to_chosen_folder(open_desk: OpenDesk, tmp_path: Pat
     assert str(folder) in notification.body
 
 
+@linux_only(reason="имён с < и > в Windows не бывает")
 def test_special_characters_of_folder_name_are_escaped_in_notification(
     open_desk: OpenDesk, tmp_path: Path
 ) -> None:
