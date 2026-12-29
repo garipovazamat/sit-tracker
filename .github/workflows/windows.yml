@@ -23,9 +23,23 @@ jobs:
         run: Start-Service Audiosrv
       # Проверки не зависят друг от друга: за один прогон видны все ошибки.
       - name: Тесты
+        shell: bash
         run: |
-          $env:SIT_TRACKER_MODELS = "$env:LOCALAPPDATA\sit-tracker\models"
-          uv run pytest -v
+          export SIT_TRACKER_MODELS="$LOCALAPPDATA/sit-tracker/models"
+          uv run pytest -v --tb=short 2>&1 | tee pytest.txt
+      # Журнал прогона GitHub показывает только вошедшим, а примечания — всем. В одно примечание
+      # помещается 4096 знаков, в шаг — десять примечаний.
+      - name: Итог тестов в примечаниях
+        if: ${{ !cancelled() }}
+        shell: python
+        run: |
+          import pathlib, re
+          text = pathlib.Path("pytest.txt").read_text("utf-8", errors="replace").strip()
+          failed = re.search(r"^=+ (ERRORS|FAILURES) =+$", text, re.M)
+          shown = text[failed.start():] if failed else text.splitlines()[-1]
+          for start in range(0, len(shown), 4000)[:10]:
+              part = shown[start:start + 4000].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{'error' if failed else 'notice'} title=pytest::{part}")
       - name: Ruff
         if: ${{ !cancelled() }}
         run: uv run ruff check .
