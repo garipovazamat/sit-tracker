@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 from dataclasses import asdict, dataclass, fields, replace
 from enum import StrEnum
 from pathlib import Path
@@ -157,16 +158,19 @@ def _as_text(value: object) -> str:
 
 
 def data_dir() -> Path:
-    """Папка журнала и моделей с учётом XDG_DATA_HOME; создаётся, если её нет."""
+    """Папка журнала и моделей; создаётся, если её нет."""
     return _program_dir("XDG_DATA_HOME", Path(".local", "share"))
 
 
 def config_dir() -> Path:
-    """Папка настроек с учётом XDG_CONFIG_HOME; создаётся, если её нет."""
+    """Папка настроек; создаётся, если её нет."""
     return _program_dir("XDG_CONFIG_HOME", Path(".config"))
 
 
 def _program_dir(variable: str, default_in_home: Path) -> Path:
+    """Папка программы внутри той, что задана в variable; в Windows — внутри LOCALAPPDATA."""
+    if sys.platform == "win32":
+        variable, default_in_home = "LOCALAPPDATA", Path("AppData", "Local")
     base = os.environ.get(variable) or Path.home() / default_in_home
     folder = Path(base) / "sit-tracker"
     folder.mkdir(parents=True, exist_ok=True)

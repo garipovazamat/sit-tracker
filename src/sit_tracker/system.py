@@ -1,6 +1,7 @@
 """Часы программы и время без ввода."""
 
 import logging
+import sys
 import time
 from collections.abc import Callable
 
@@ -13,6 +14,8 @@ _IDLE_TIMEOUT_MS = 500
 
 
 def _boot_time() -> float:
+    if sys.platform == "win32":  # там и эти часы идут, пока компьютер спит
+        return time.monotonic()
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 

@@ -39,16 +39,20 @@ def models_dir() -> Path:
 def prepare_computer() -> int:
     """Скачивает недостающие модели и создаёт ярлык в меню приложений; возвращает код выхода.
 
-    Ход работы и ошибки печатает: команду запускают в терминале.
+    В Windows ярлык делает установщик. Ход работы и ошибки печатает: команду запускают в терминале.
     """
     try:
-        ctypes.CDLL("libxcb-cursor.so.0")
+        if sys.platform != "win32":
+            ctypes.CDLL("libxcb-cursor.so.0")
     except OSError:
         print("Нет библиотеки libxcb-cursor, без неё программа не откроет окна.")
         print("Установите её и повторите команду: sudo apt install libxcb-cursor0")
         return 1
     try:
         _download_missing_models(models_dir())
+        if sys.platform == "win32":
+            print("Готово: модели распознавания скачаны.")
+            return 0
         shortcut = _create_shortcut()
     except (ModelError, OSError) as error:
         print(f"Не получилось: {error}")

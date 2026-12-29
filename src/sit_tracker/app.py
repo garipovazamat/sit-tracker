@@ -12,16 +12,21 @@ from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog
 
 from sit_tracker.background_check import BackgroundCheck
-from sit_tracker.camera import Camera, CheckResult, list_cameras
+from sit_tracker.camera import Camera, CheckResult
 from sit_tracker.controller import Controller, Status
+from sit_tracker.desktop import (
+    Notifier,
+    device_in_use,
+    idle_seconds,
+    list_cameras,
+    mic_in_use,
+)
 from sit_tracker.export import export_csv
 from sit_tracker.journal import Journal
-from sit_tracker.media import device_in_use, mic_in_use
 from sit_tracker.presence import Check
 from sit_tracker.settings import Mode, Settings, changed, load, save
-from sit_tracker.system import Clock, idle_seconds
+from sit_tracker.system import Clock
 from sit_tracker.ui.journal_window import JournalWindow
-from sit_tracker.ui.notify import Notifier
 from sit_tracker.ui.reminder_window import ReminderWindow
 from sit_tracker.ui.settings_window import SettingsWindow
 from sit_tracker.ui.texts import reminder_text

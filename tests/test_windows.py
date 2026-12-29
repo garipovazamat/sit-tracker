@@ -22,7 +22,7 @@ from common import read, windows_only
 from sit_tracker import windows
 from sit_tracker.presence import Check
 from sit_tracker.settings import data_dir
-from sit_tracker.windows import create_camera_checker, device_in_use, idle_seconds, mic_in_use
+from sit_tracker.windows import CameraChecker, device_in_use, idle_seconds, mic_in_use
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
     # arrange: микрофон занят, но камера свободна и даёт кадры
     monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
     dshow.VideoCapture.return_value.read.return_value = True, np.full((48, 64, 3), 100, np.uint8)
-    checker = create_camera_checker(Mock(return_value=(True, 0.9)), itertools.count().__next__)
+    checker = CameraChecker(Mock(return_value=(True, 0.9)), itertools.count().__next__)
 
     # act
     result = checker.check("Trust Webcam")
@@ -104,7 +104,7 @@ def test_camera_without_frames_is_busy_while_microphone_is_in_use(
     # arrange: идёт видеозвонок, а новая Windows 11 о занятой камере в реестре не сообщает
     monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
     dshow.VideoCapture.return_value.read.return_value = False, None
-    checker = create_camera_checker(Mock(), itertools.count().__next__)
+    checker = CameraChecker(Mock(), itertools.count().__next__)
 
     # act
     result = checker.check("Trust Webcam")

@@ -29,14 +29,13 @@ from shiboken6 import delete
 
 from sit_tracker.app import App
 from sit_tracker.background_check import BackgroundCheck
-from sit_tracker.camera import CameraChecker
+from sit_tracker.desktop import CameraChecker, Notifier
 from sit_tracker.detector import PersonDetector
 from sit_tracker.journal import Journal, SchemaTooNewError
 from sit_tracker.models import ModelError
 from sit_tracker.settings import config_dir, data_dir
 from sit_tracker.setup_cmd import models_dir, prepare_computer
 from sit_tracker.system import Clock
-from sit_tracker.ui.notify import Notifier
 from sit_tracker.ui.texts import APP_NAME
 
 log = logging.getLogger(__name__)
@@ -96,7 +95,7 @@ def _run(application: QApplication, lock: QLockFile) -> int:
         app = App(
             config_dir() / "settings.json", journal, camera, notifier, Clock(), find_time_zone()
         )
-        _quit_on_signals(app)
+        _quit_on_system_request(app)
         # Qt может закончить работу и сама, например при выходе из сеанса.
         application.aboutToQuit.connect(app.finish)
         app.start()
@@ -155,6 +154,8 @@ def _take_lock() -> QLockFile | None:
     OSError, если замок не создать: без него две копии портили бы друг другу журнал.
     """
     folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    if sys.platform == "win32":  # там RuntimeLocation — сама домашняя папка
+        folder = str(data_dir())
     if not folder:
         raise OSError(
             "нет папки для служебных файлов, проверьте переменную окружения XDG_RUNTIME_DIR"
@@ -207,8 +208,13 @@ def _create_camera_check() -> BackgroundCheck | None:
     return BackgroundCheck(CameraChecker(detector.find).check)
 
 
-def _quit_on_signals(app: App) -> None:
-    """Заканчивает программу по SIGTERM и SIGINT так же, как пункт меню «Выход»."""
+def _quit_on_system_request(app: App) -> None:
+    """Заканчивает программу по SIGTERM и SIGINT, а в Windows — вместе с сеансом."""
+    if sys.platform == "win32":
+        # О конце сеанса Windows сообщает окнам, а у программы в трее их может не быть.
+        # winId создаёт окно меню, но не показывает его; дальше выходом занимается Qt.
+        app.tray.contextMenu().winId()
+        return
     # Обработчики сигналов Python вызывает между своими командами, а их нет, пока работает
     # цикл событий Qt. Поэтому цикл будит байт, который при сигнале попадает в канал.
     received, wakeup = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)

@@ -84,12 +84,15 @@ class CameraChecker:
         in_use: Callable[[str], bool] = device_in_use,
         cameras: Callable[[], list[Camera]] = list_cameras,
         clock: Callable[[], float] = time.monotonic,
+        mic_in_use: Callable[[], bool] = lambda: False,
     ) -> None:
+        """mic_in_use нужен там, где in_use узнаёт не обо всех занятых камерах."""
         self._find = find
         self._open_capture = open_capture
         self._in_use = in_use
         self._cameras = cameras
         self._clock = clock
+        self._mic_in_use = mic_in_use
         # Две проверки сразу делили бы камеру и модели OpenCV.
         self._checking = threading.Lock()
 
@@ -119,8 +122,9 @@ class CameraChecker:
             return Check.BUSY, None, None
         frames = self._take_frames(device)
         if frames is None:
-            # Камеру могли занять уже после первого вопроса.
-            if self._in_use(device):
+            # Камеру могли занять уже после первого вопроса. А занятый микрофон — признак
+            # видеозвонка только теперь: некоторые программы держат его постоянно.
+            if self._in_use(device) or self._mic_in_use():
                 return Check.BUSY, None, None
             log.warning("Камера %s не даёт кадров", device)
             return Check.UNAVAILABLE, None, None
