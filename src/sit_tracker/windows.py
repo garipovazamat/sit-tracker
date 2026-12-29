@@ -60,7 +60,11 @@ def idle_seconds() -> float | None:
 
 @contextmanager
 def _com() -> Iterator[None]:
-    """Включает COM в потоке: без него Windows не отвечает о камерах и микрофонах."""
+    """Включает COM в потоке: без него Windows не отвечает о камерах и микрофонах.
+
+    Декоратор, а не with внутри функции: объекты COM из её переменных должны исчезнуть раньше,
+    чем он выключится, иначе программа может упасть.
+    """
     ctypes.windll.ole32.CoInitialize(None)
     try:
         yield
@@ -68,10 +72,10 @@ def _com() -> Iterator[None]:
         ctypes.windll.ole32.CoUninitialize()
 
 
+@_com()
 def list_cameras() -> list[Camera]:
     """Камеры компьютера; device — номер камеры в DirectShow."""
-    with _com():
-        devices = cv2.videoio_registry.enumerateDevices(cv2.CAP_DSHOW)
+    devices = cv2.videoio_registry.enumerateDevices(cv2.CAP_DSHOW)
     return [Camera(device.cam_name, str(device.cam_idx)) for device in devices]
 
 
@@ -103,27 +107,23 @@ def _find_active(path: str) -> Iterator[str]:
             yield from _find_active(rf"{path}\{winreg.EnumKey(key, number)}")
 
 
+@_com()
 def mic_in_use() -> bool:
     """Записывает ли сейчас какая-нибудь программа звук с микрофона.
 
     Если узнать не удалось, False.
     """
-    with _com():
-        try:
-            microphones = AudioUtilities.GetAllDevices(
-                EDataFlow.eCapture.value, DEVICE_STATE.ACTIVE.value
-            )
-            return any(
-                sessions.GetSession(number).GetState() == AudioSessionState.Active
-                for sessions in (
-                    microphone.AudioSessionManager.GetSessionEnumerator()
-                    for microphone in microphones
-                )
-                for number in range(sessions.GetCount())
-            )
-        except Exception:  # любой сбой чужой программы не должен мешать предупреждению
-            log.warning("Не удалось узнать, занят ли микрофон", exc_info=True)
-            return False
+    try:
+        for microphone in AudioUtilities.GetAllDevices(
+            EDataFlow.eCapture.value, DEVICE_STATE.ACTIVE.value
+        ):
+            sessions = microphone.AudioSessionManager.GetSessionEnumerator()
+            for number in range(sessions.GetCount()):
+                if sessions.GetSession(number).GetState() == AudioSessionState.Active:
+                    return True
+    except Exception:  # любой сбой чужой программы не должен мешать предупреждению
+        log.warning("Не удалось узнать, занят ли микрофон", exc_info=True)
+    return False
 
 
 class CameraChecker(camera.CameraChecker):

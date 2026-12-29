@@ -6,12 +6,13 @@ import os
 import subprocess
 import sys
 import time
+import weakref
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from unittest.mock import Mock, call
 
 import cv2
@@ -127,14 +128,24 @@ def audio(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return audio
 
 
-def make_microphone(sessions: list[int]) -> Mock:
+class FakeMicrophone:
     """Микрофон из pycaw; sessions — состояния сеансов записи с него."""
-    controls = [Mock(**{"GetState.return_value": state}) for state in sessions]
-    microphone = Mock()
-    microphone.AudioSessionManager.GetSessionEnumerator.return_value = Mock(
-        **{"GetCount.return_value": len(controls), "GetSession.side_effect": controls.__getitem__}
-    )
-    return microphone
+
+    def __init__(self, sessions: list[int]) -> None:
+        self._sessions = sessions
+
+    @property
+    def AudioSessionManager(self) -> Self:  # noqa: N802 — имена, как у pycaw
+        return self
+
+    def GetSessionEnumerator(self) -> Self:  # noqa: N802
+        return self
+
+    def GetCount(self) -> int:  # noqa: N802
+        return len(self._sessions)
+
+    def GetSession(self, number: int) -> SimpleNamespace:  # noqa: N802
+        return SimpleNamespace(GetState=lambda: self._sessions[number])
 
 
 @pytest.mark.parametrize(
@@ -148,20 +159,27 @@ def test_microphone_is_in_use_while_any_program_records_from_any_of_them(
     audio: Mock, microphones: list[list[int]], in_use: bool
 ) -> None:
     # arrange
-    audio.AudioUtilities.GetAllDevices.return_value = [
-        make_microphone(sessions) for sessions in microphones
-    ]
+    def get_all_devices(*_: object) -> list[FakeMicrophone]:
+        devices = [FakeMicrophone(sessions) for sessions in microphones]
+        for device in devices:
+            weakref.finalize(device, audio.Release)
+        return devices
+
+    audio.AudioUtilities.GetAllDevices.side_effect = get_all_devices
 
     # act
     answer = mic_in_use()
 
-    # assert: о микрофоне спрашивает и поток проверки камерой, а COM там ещё не включён
+    # assert: о микрофоне спрашивает и поток проверки камерой, а COM там ещё не включён;
+    # Release после CoUninitialize может уронить программу
     assert answer is in_use
     assert audio.mock_calls == [
         call.CoInitialize(None),
         call.AudioUtilities.GetAllDevices(
             audio.EDataFlow.eCapture.value, audio.DEVICE_STATE.ACTIVE.value
         ),
+        call.Release(),
+        call.Release(),
         call.CoUninitialize(),
     ]
 
