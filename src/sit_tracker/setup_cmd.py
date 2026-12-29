@@ -16,7 +16,7 @@ MODELS = (FACE, PERSON)
 
 _SHORTCUTS = QStandardPaths.StandardLocation.ApplicationsLocation
 """Папка, из которой GNOME берёт программы пользователя для меню приложений."""
-_SHORTCUT = """\
+SHORTCUT = """\
 [Desktop Entry]
 Type=Application
 Name={name}
@@ -27,11 +27,13 @@ Terminal=false
 StartupNotify=false
 Categories=Utility;
 """
+"""Ярлык для меню приложений; command — параметр Exec."""
 
 
 def models_dir() -> Path:
-    """Папка моделей распознавания."""
-    return data_dir() / "models"
+    """Папка моделей распознавания: в самой программе, если они поставлены вместе с ней."""
+    installed = Path(sys.prefix) / "models"
+    return installed if installed.is_dir() else data_dir() / "models"
 
 
 def prepare_computer() -> int:
@@ -69,7 +71,7 @@ def _create_shortcut() -> Path:
     folder = Path(QStandardPaths.writableLocation(_SHORTCUTS))
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "sit-tracker.desktop"
-    path.write_text(_SHORTCUT.format(name=APP_NAME, command=_quote(str(command))), encoding="utf-8")
+    path.write_text(SHORTCUT.format(name=APP_NAME, command=_quote(str(command))), encoding="utf-8")
     return path
 
 
