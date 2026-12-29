@@ -1,0 +1,37 @@
+# Проверяет программу в настоящей Windows; ничего не собирает и не выкладывает.
+name: Windows
+on:
+  push:
+    branches: [windows]
+permissions:
+  contents: read
+env:
+  # Иначе русский текст не выводится в журнал прогона.
+  PYTHONIOENCODING: utf-8
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Библиотеки
+        run: uv sync --locked
+      - name: Модели распознавания с проверкой суммы
+        run: uv run sit-tracker setup
+      - name: Служба звука, на серверной Windows она бывает выключена
+        run: Start-Service Audiosrv
+      # Проверки не зависят друг от друга: за один прогон видны все ошибки.
+      - name: Тесты
+        run: |
+          $env:SIT_TRACKER_MODELS = "$env:LOCALAPPDATA\sit-tracker\models"
+          uv run pytest -v
+      - name: Ruff
+        if: ${{ !cancelled() }}
+        run: uv run ruff check .
+      - name: Формат
+        if: ${{ !cancelled() }}
+        run: uv run ruff format --check .
+      - name: Mypy
+        if: ${{ !cancelled() }}
+        run: uv run mypy src
