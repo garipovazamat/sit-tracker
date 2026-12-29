@@ -6,4 +6,6 @@
 sudo apt install ./sit-tracker_*_amd64.deb
 ```
 
+Установка в Windows 10 и 11: запустите `sit-tracker_*_windows_x64.exe`. Подписи у файла нет, поэтому SmartScreen может его остановить: нажмите «Подробнее» и «Выполнить в любом случае». С настоящей камерой и видеозвонками в Windows программа ещё не проверялась.
+
 Подробнее в [README](https://github.com/garipovazamat/sit-tracker#readme).

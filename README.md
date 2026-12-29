@@ -6,6 +6,8 @@
 
 ## Установка
 
+### Ubuntu и Debian
+
 Нужен рабочий стол GNOME. Пакет ставится в Ubuntu 24.04 и 26.04, Debian 12 и 13, всё нужное для работы у него внутри. Каждый день программа используется в Ubuntu 24.04 на X11; на Wayland окна предупреждений не проверялись.
 
 Скачайте файл `.deb` со страницы [Releases](https://github.com/garipovazamat/sit-tracker/releases/latest) и поставьте его:
@@ -18,9 +20,21 @@ sudo apt install ./sit-tracker_*_amd64.deb
 
 Иконке нужно расширение GNOME AppIndicators, в Ubuntu оно включено, а в Debian его нужно включить самому. Без него программа работает и предупреждает, но меню недоступно; закрыть её тогда можно командой `pkill -f bin/sit-tracker`.
 
+### Windows
+
+Нужна 64-разрядная Windows 11 или Windows 10 версии 1809 и новее. Скачайте файл `.exe` со страницы [Releases](https://github.com/garipovazamat/sit-tracker/releases/latest) и запустите. Права администратора не нужны: программа ставится только для вас, в `%LOCALAPPDATA%\Programs\sit-tracker`.
+
+Подписи у файла нет, поэтому SmartScreen может показать окно «Система Windows защитила ваш компьютер». Нажмите «Подробнее», потом «Выполнить в любом случае».
+
+Новая версия ставится поверх прежней, работающую программу установщик закроет сам. Удаляется программа в «Параметрах», в списке приложений; настройки и журнал при этом остаются.
+
+Windows прячет новые иконки за стрелкой у часов, в «скрытые значки». Чтобы число было видно всегда, перетащите иконку оттуда на панель задач.
+
+В Windows программу пока проверяли только автоматически, на компьютере без камеры. Не проверены настоящая камера, видеозвонки, звук уведомлений и окна предупреждений: закрывает ли режим «Жёстко» панель задач и все мониторы. Если программа не видит камеру, посмотрите в «Параметрах», разрешён ли к ней доступ классическим приложениям.
+
 ## Запуск
 
-«Учёт сидения» в меню приложений или команда `sit-tracker`. Сама при входе в систему программа не запускается.
+«Учёт сидения» в меню приложений или в меню «Пуск», в Ubuntu и Debian ещё и команда `sit-tracker`. Сама при входе в систему программа не запускается.
 
 На иконке:
 
@@ -31,7 +45,7 @@ sudo apt install ./sit-tracker_*_amd64.deb
 | II | пауза |
 | красный `!` | что-то не работает: камера, модели, время без ввода или журнал; подробности в логе |
 
-По нажатию на иконку открывается меню:
+По нажатию на иконку, в Windows — правой кнопкой, открывается меню:
 
 - первая строка словами объясняет иконку: «Сидите без перерыва: 23 мин из 30», «Вы отошли», «Пауза до 19:30»;
 - итог за сегодня;
@@ -82,13 +96,13 @@ sudo apt install ./sit-tracker_*_amd64.deb
 
 ## Что и где хранится
 
-| Что | Где |
-|---|---|
-| Журнал | `~/.local/share/sit-tracker/journal.db` |
-| Лог, до 2 МБ | `~/.local/share/sit-tracker/sit-tracker.log` |
-| Настройки | `~/.config/sit-tracker/settings.json` |
+| Что | Ubuntu и Debian | Windows |
+|---|---|---|
+| Журнал | `~/.local/share/sit-tracker/journal.db` | `%LOCALAPPDATA%\sit-tracker\journal.db` |
+| Лог, до 2 МБ | `~/.local/share/sit-tracker/sit-tracker.log` | `%LOCALAPPDATA%\sit-tracker\sit-tracker.log` |
+| Настройки | `~/.config/sit-tracker/settings.json` | `%LOCALAPPDATA%\sit-tracker\settings.json` |
 
-- Если заданы `XDG_DATA_HOME` или `XDG_CONFIG_HOME`, папки берутся оттуда.
+- Если в Ubuntu или Debian заданы `XDG_DATA_HOME` или `XDG_CONFIG_HOME`, папки берутся оттуда.
 - Кадры с камеры живут только в памяти и на диск не пишутся.
 - Программа ничего никуда не отправляет и в сеть не ходит.
 - «Выгрузить в CSV…» пишет в выбранную папку `periods.csv` и `wellbeing.csv`; прежние файлы с этими именами заменяются.
@@ -98,6 +112,8 @@ sudo apt install ./sit-tracker_*_amd64.deb
 ```bash
 rm -r ~/.local/share/sit-tracker ~/.config/sit-tracker
 ```
+
+В Windows удалите папку `%LOCALAPPDATA%\sit-tracker`.
 
 ## Журнал для аналитики
 
@@ -166,7 +182,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-journal = Path.home() / ".local/share/sit-tracker/journal.db"
+journal = Path.home() / ".local/share/sit-tracker/journal.db"  # в Windows AppData/Local/sit-tracker
 with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
     rows = db.execute(
         """
@@ -195,6 +211,8 @@ uv run sit-tracker setup
 uv run sit-tracker
 ```
 
+В Windows первая команда не нужна, а `setup` не создаёт ярлык и кладёт модели в `%LOCALAPPDATA%\sit-tracker\models`.
+
 `setup` скачивает модели распознавания (около 36 МБ) в `~/.local/share/sit-tracker/models/` и создаёт ярлык `~/.local/share/applications/sit-tracker.desktop`. Он важнее ярлыка из пакета: если перейдёте на пакет, удалите его. Команду можно повторять: целые модели заново не скачиваются. После обновления кода или переноса папки выполните `uv sync` и `setup` ещё раз.
 
 Проверки:
@@ -207,7 +225,7 @@ uv run mypy src
 
 Тестам распознавания нужны модели из `setup`; другую папку задаёт переменная `SIT_TRACKER_MODELS`.
 
-`packaging/build-deb.sh` собирает пакет в `dist/`, `packaging/check-deb.sh ubuntu:24.04` проверяет его в чистом контейнере. По метке `v<версия>` то же самое делает GitHub и выкладывает пакет в Releases.
+`packaging/build-deb.sh` собирает пакет в `dist/`, `packaging/check-deb.sh ubuntu:24.04` проверяет его в чистом контейнере. То же для Windows делают `packaging/build-windows.ps1` (нужны PowerShell 7 и Inno Setup 6) и `packaging/check-windows.ps1`. По метке `v<версия>` GitHub собирает и проверяет оба файла и выкладывает их в Releases, а при отправке в ветку `windows` установщик остаётся в артефактах прогона.
 
 ## Лицензия
 
