@@ -30,6 +30,7 @@ from sit_tracker.windows import CameraChecker, device_in_use, idle_seconds, mic_
     ("input_at", "now", "idle"),
     [
         pytest.param(2**32 - 1000, 500, 1.5, id="counter_started_from_zero_after_input"),
+        # Счётчик обновляется раз в 10–16 мс, и отметка ввода может оказаться новее него.
         pytest.param(1016, 1000, 0.0, id="input_is_marked_slightly_ahead_of_counter"),
     ],
 )
@@ -79,7 +80,7 @@ def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
     # arrange: микрофон занят, но камера свободна и даёт кадры
     dshow.enumerateDevices.return_value = [
         SimpleNamespace(cam_idx=0, cam_name="HP Webcam"),
-        SimpleNamespace(cam_idx=1, cam_name="Trust Webcam"),
+        SimpleNamespace(cam_idx=3, cam_name="Trust Webcam"),
     ]
     monkeypatch.setattr(windows, "device_in_use", Mock(return_value=False))
     monkeypatch.setattr(windows, "mic_in_use", Mock(return_value=True))
@@ -89,13 +90,14 @@ def test_camera_chosen_by_name_is_opened_by_its_directshow_number(
     # act
     result = checker.check("Trust Webcam")
 
-    # assert: проверка идёт в своём потоке, и без CoInitialize OpenCV не нашёл бы там камер
+    # assert: раз кадры есть, занятый микрофон — ещё не видеозвонок
     assert result.check is Check.PERSON
+    # В программе проверка идёт в своём потоке, и без CoInitialize OpenCV не нашёл бы там камер.
     assert dshow.mock_calls[:4] == [
         call.CoInitialize(None),
         call.enumerateDevices(cv2.CAP_DSHOW),
         call.CoUninitialize(),
-        call.VideoCapture(1, cv2.CAP_DSHOW),
+        call.VideoCapture(3, cv2.CAP_DSHOW),
     ]
 
 
@@ -122,7 +124,7 @@ INACTIVE, ACTIVE, EXPIRED = 0, 1, 2
 
 @pytest.fixture
 def audio(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    """Поддельная pycaw."""
+    """Поддельная pycaw; включение и выключение COM записывается сюда же."""
     audio = Mock(AudioSessionState=SimpleNamespace(Active=ACTIVE))
     for name in ("AudioSessionState", "AudioUtilities", "DEVICE_STATE", "EDataFlow"):
         monkeypatch.setattr(windows, name, getattr(audio, name), raising=False)
@@ -212,8 +214,11 @@ def test_question_about_microphones_from_new_thread_does_not_fail(
     assert caplog.records == []
 
 
-TEST_USERS = r"Software\sit-tracker-tests"
-"""Раздел реестра, который на время теста заменяет настоящий."""
+CAMERA_PROGRAMS_KEY = r"Software\sit-tracker-tests"
+"""Раздел реестра с программами, которые брали камеру; на время теста заменяет настоящий.
+
+В пути программы вместо обратной черты стоит #: черта в реестре разделяет разделы.
+"""
 ANY_CAMERA = "0"
 """Номер камеры; на ответ он не влияет: какая из камер занята, Windows не сообщает."""
 
@@ -221,15 +226,16 @@ ANY_CAMERA = "0"
 @pytest.fixture
 def mark_camera_use(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str, int], None]]:
     """Записывает в раздел для тестов, когда программа перестала снимать; 0 — ещё снимает."""
-    monkeypatch.setattr(windows, "CAMERA_USERS", TEST_USERS)
+    monkeypatch.setattr(windows, "CAMERA_USERS", CAMERA_PROGRAMS_KEY)
 
     def add(program: str, stopped: int) -> None:
-        key = rf"HKCU\{TEST_USERS}\{program}"
+        key = rf"HKCU\{CAMERA_PROGRAMS_KEY}\{program}"
         value = ["/v", "LastUsedTimeStop", "/t", "REG_QWORD", "/d", str(stopped)]
         subprocess.run(["reg", "add", key, *value, "/f"], check=True, capture_output=True)
 
     yield add
-    subprocess.run(["reg", "delete", rf"HKCU\{TEST_USERS}", "/f"], check=True, capture_output=True)
+    key = rf"HKCU\{CAMERA_PROGRAMS_KEY}"
+    subprocess.run(["reg", "delete", key, "/f"], check=True, capture_output=True)
 
 
 @windows_only(reason="читает настоящий реестр")
@@ -292,7 +298,11 @@ print(os.getpid(), flush=True)
 from sit_tracker.__main__ import main
 sys.exit(main([]))
 """
-"""Программа, которая сначала сообщает номер своего процесса: в .venv её запускает ещё один."""
+"""Программа, которая сначала сообщает номер своего процесса.
+
+Popen знает только номер python.exe из .venv, а тот запускает настоящий Python отдельным
+процессом, которому и принадлежат окна.
+"""
 
 
 def tell_about_end_of_session(pid: int) -> None:

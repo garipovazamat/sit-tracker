@@ -1,4 +1,4 @@
-"""Уведомления Windows; кроме последнего теста, библиотека windows-toasts подделана."""
+"""Уведомления Windows; настоящая windows-toasts — только в test_windows_shows_notification."""
 
 import threading
 import time
@@ -42,7 +42,7 @@ def test_notification_is_signed_with_program_name(library: Mock) -> None:
     assert library.InteractableWindowsToaster.mock_calls[0] == call("Учёт сидения", "sit-tracker")
 
 
-def test_special_characters_are_shown_as_they_are(library: Mock) -> None:
+def test_escaped_text_is_shown_without_escaping(library: Mock) -> None:
     # act: программа экранирует текст, потому что GNOME читает его как разметку
     Notifier().send("export", "Журнал выгружен", "Папка R&amp;D &lt;1&gt;")
 
@@ -71,8 +71,9 @@ def test_click_on_notification_with_action_is_signalled_in_main_thread(
     notifier.send("reminder", "Пора встать", "")
     evening, reminder = read_shown(library)
 
-    # act: в каком потоке приходит нажатие, windows-toasts не обещает
-    click = threading.Thread(target=evening.on_activated, args=("Ответить",))
+    # act: в каком потоке приходит нажатие, windows-toasts не обещает; описание нажатия, которое
+    # она передаёт, программа не использует
+    click = threading.Thread(target=evening.on_activated, args=(None,))
     click.start()
     click.join()
     qapp.processEvents()
