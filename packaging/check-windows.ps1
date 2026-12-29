@@ -50,7 +50,7 @@ try {
     Confirm-Fact 'программа из меню «Пуск» начала период' ((Read-Periods) -eq "('sitting', None)")
     $first = Get-Process sit-tracker
 
-    Start-Process "$app\sit-tracker.exe" '-I', '-m', 'sit_tracker' -Wait
+    Start-Process "$app\sit-tracker.exe" '-I', '-m', 'sit_tracker' -PassThru | Wait-Process -Timeout 60
     Confirm-Fact 'вторая копия закончила работу, первая работает' ("$((Get-Process sit-tracker).Id)" -eq $first.Id)
     Confirm-Fact 'период первой копии не тронут' ((Read-Periods) -eq "('sitting', None)")
     Confirm-Fact 'имя для уведомлений записано' (Test-Path $name)

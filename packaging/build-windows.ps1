@@ -58,7 +58,7 @@ for model in MODELS:
     Get-Content packaging/copyright-windows, LICENSE | Set-Content "$app/Лицензии.txt"
     # Иначе Python скомпилировал бы модули при запуске, и эти файлы остались бы после удаления.
     # Сверять их со временем изменения модулей нельзя: установщик его округляет.
-    uv run --quiet python -m compileall -q -f -j 0 --invalidation-mode unchecked-hash -s $app "$app/Lib"
+    uv run --quiet python -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "$app/Lib"
 
     'Установщик'
     & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Q "/DVersion=$version" "/DApp=$app" packaging/windows.iss
