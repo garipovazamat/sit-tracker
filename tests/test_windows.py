@@ -294,7 +294,7 @@ def test_end_of_windows_session_ends_period() -> None:
     # arrange: у программы настоящие, но невидимые окна
     environment = os.environ | {"QT_QPA_PLATFORM": "windows"}
     command = [sys.executable, "-c", PROGRAM]
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 30
 
     # act: программа ещё запускается, и первые сообщения может не получить
     with subprocess.Popen(command, stdout=subprocess.PIPE, env=environment) as program:

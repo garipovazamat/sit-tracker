@@ -99,15 +99,15 @@ def test_notification_refused_by_windows_is_only_logged(
 @windows_only(reason="показывает настоящее уведомление")
 def test_windows_shows_notification(caplog: pytest.LogCaptureFixture) -> None:
     # arrange
-    from windows_toasts import InteractableWindowsToaster  # есть только в Windows
+    from windows_toasts import InteractableWindowsToaster, Toast  # есть только в Windows
 
     # act
-    Notifier().send("export", "Журнал выгружен", "Папка R&amp;D &lt;1&gt;", action="Открыть")
+    Notifier().send("test", "Журнал выгружен", "Папка R&amp;D &lt;1&gt;", action="Открыть")
     time.sleep(1)  # в центр уведомлений оно попадает не сразу
 
-    # assert
+    # assert: там же могут быть и уведомления самой программы
     toaster = InteractableWindowsToaster("Учёт сидения", "sit-tracker")
-    shown = [toast.text_fields for toast in toaster.get_action_center_toasts()]
-    toaster.clear_toasts()
+    shown = {toast.tag: toast.text_fields for toast in toaster.get_action_center_toasts()}
+    toaster.remove_toast(Toast(tag="test"))
     assert caplog.records == []
-    assert shown == [("Журнал выгружен", "Папка R&D <1>")]
+    assert shown["test"] == ("Журнал выгружен", "Папка R&D <1>")
